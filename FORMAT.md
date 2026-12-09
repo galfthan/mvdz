@@ -929,8 +929,7 @@ touched.
 
 ```
 usercmd_grid_angle(a, s):
-    f    = [residual_bucket(s.residual), residual_bucket(s.velocity),
-            residual_bucket(s.previous_velocity), a]
+    f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
     pred = s.predict_linear()
     r    = the next value of stream 33 under numeric_context(33, f)
     g    = pred + (r as u16)                                         // the grid value, mod 2^16
@@ -1103,7 +1102,7 @@ min(v, m)`:
 | 22-24 | `c(f0, 17) \| c(f1, 17) << 5 \| f2 << 10` |
 | 25, 26 | `f0 \| f1 << 4` |
 | 27-32 | `c(f0, 63) \| f1 << 6` |
-| 33 | `c(f0, 23) \| c(f1, 23) << 5 \| c(f2, 15) << 10 \| f3 << 14` |
+| 33 | `c(f0, 23) \| c(f1, 23) << 5 \| f2 << 10` |
 | 34, 35 | `f0` |
 
 ### 6.5 End of a stream

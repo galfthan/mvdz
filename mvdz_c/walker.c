@@ -843,8 +843,7 @@ static void player_origins_and_angles(segment_walker *walker, player_state *play
 static void usercmd_grid_angle(segment_walker *walker, uint32_t axis, axis_track *track) {
     uint32_t context = min_uint32(residual_bucket(track->residual), 23) |
                        min_uint32(residual_bucket(axis_track_velocity(track)), 23) << 5 |
-                       min_uint32(residual_bucket(axis_track_previous_velocity(track)), 15) << 10 |
-                       axis << 14;
+                       axis << 10;
     uint16_t prediction = axis_track_predict_linear(track);
     int32_t residual = (int16_t)walker_residual(walker, STREAM_USERCMD_ANGLE, context);
     uint16_t value = (uint16_t)(prediction + (uint32_t)residual);

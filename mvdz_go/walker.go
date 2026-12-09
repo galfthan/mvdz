@@ -774,8 +774,7 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 func (walker *segmentWalker) usercmdGridAngle(axis int, track *axisTrack) {
 	context := min(residualBucket(int32(track.residual)), 23) |
 		min(residualBucket(track.velocity()), 23)<<5 |
-		min(residualBucket(track.previousVelocity()), 15)<<10 |
-		uint16(axis)<<14
+		uint16(axis)<<10
 	prediction := track.predictLinear()
 	sourceValue, _ := gridFromFloat32Bits(walker.peekUint32(0))
 	sourceResidual := int16(sourceValue - prediction)

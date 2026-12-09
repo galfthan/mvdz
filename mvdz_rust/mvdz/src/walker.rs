@@ -995,8 +995,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
     fn usercmd_grid_angle(&mut self, axis: usize, track: &mut AxisTrack) {
         let context = clamped_bucket(track.residual(), 23)
             | clamped_bucket(track.velocity(), 23) << 5
-            | clamped_bucket(track.previous_velocity(), 15) << 10
-            | (axis as u32) << 14;
+            | (axis as u32) << 10;
         let prediction = track.predict_linear();
         // `usercmd` saw the source on the grid
         let source_value = grid_from_f32_bits(self.peek_u32(0)).unwrap_or_default();
