@@ -835,7 +835,7 @@ fn commands_demo() -> Vec<u8> {
             let mut flags: u16 = 0b111 | 0b111 << 3; // DF_ORIGIN, DF_ANGLES
             flags |= [1 << 11, 1 << 7, 1 << 6, 1 << 10][usize::from(frame % 4)];
             if frame % 17 == 3 {
-                flags |= 1 << 8 | 1 << 9 | 1 << 12 | 1 << 15; // dead, gib, rare bits
+                flags |= 1 << 8 | 1 << 9 | 1 << 12 | 1 << 15; // dead, gib, bits 12 and 15
             }
             let mut fields = vec![player];
             fields.extend_from_slice(&flags.to_le_bytes());

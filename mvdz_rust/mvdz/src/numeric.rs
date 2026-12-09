@@ -7,7 +7,6 @@ use crate::math::div_round;
 pub(crate) struct AxisTrack {
     last: u16,
     previous: u16,
-    before_previous: u16,
     residual: i16,
 }
 
@@ -15,14 +14,6 @@ impl AxisTrack {
     #[inline(always)]
     pub(crate) fn velocity(self) -> i32 {
         i32::from(self.last.wrapping_sub(self.previous).cast_signed())
-    }
-    #[inline(always)]
-    pub(crate) fn previous_velocity(self) -> i32 {
-        i32::from(
-            self.previous
-                .wrapping_sub(self.before_previous)
-                .cast_signed(),
-        )
     }
     #[inline(always)]
     pub(crate) fn last(self) -> u16 {
@@ -35,7 +26,6 @@ impl AxisTrack {
     /// `residual`: of a 16-bit field, so it fits 16 bits.
     #[inline(always)]
     pub(crate) fn push(&mut self, value: u16, residual: i32) {
-        self.before_previous = self.previous;
         self.previous = self.last;
         self.last = value;
         self.residual = residual as i16;

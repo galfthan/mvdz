@@ -24,7 +24,6 @@ typedef struct entity_state {
     uint8_t frame;
     uint8_t model;
     uint8_t bits;
-    uint32_t last_packet;
     axis_track origins[3];        /* FORMAT.md 5.5 */
     float_track float_origins[3]; /* FORMAT.md 5.2 */
 } entity_state;
@@ -46,7 +45,6 @@ typedef struct segment_walker {
     uint8_t previous_command;
     uint8_t first_command_by_type[8];
     uint8_t stat_previous_index;
-    uint8_t stat_previous_residual;
     uint8_t last_header;
     uint8_t previous_temp_entity;
     player_state players[256];
@@ -54,7 +52,6 @@ typedef struct segment_walker {
     usercmd_state usercmds[256];
     entity_state entities[2048];
     uint8_t stats[32][256];
-    uint32_t packet_number;
     uint16_t temp_entity_last[3];
 } segment_walker;
 
@@ -81,8 +78,8 @@ static void player_info(segment_walker *walker);
 static void packet_entities(segment_walker *walker, bool is_delta);
 static uint32_t entity_gap(segment_walker *walker);
 static void entity_delta(segment_walker *walker, uint32_t word);
-static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t axis, bool is_sent,
-                          bool was_in_previous_packet);
+static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t axis,
+                          bool is_sent);
 static void entity_angle(segment_walker *walker, entity_state *entity, uint32_t axis);
 static void sound(segment_walker *walker);
 static void sound_origin(segment_walker *walker, const axis_track *origins, uint32_t kind,
@@ -128,7 +125,6 @@ static mvdz_error walk(uint8_t *segment, uint32_t segment_len, segment_streams *
     walker->streams = streams;
     walker->protocol = streams->protocol;
     walker->stat_previous_index = 255;
-    walker->packet_number = 1;
     walker_run(walker, streams->blobs[STREAM_TAIL].len);
     bool is_failed = walker->is_failed;
     free(walker);
@@ -217,7 +213,6 @@ static void walker_escape(segment_walker *walker) {
 static void walker_payload(segment_walker *walker, uint8_t frame_type) {
     walker->previous_command = 0;
     walker->stat_previous_index = 255;
-    walker->stat_previous_residual = 0;
     uint32_t type_index = frame_type & 7;
     uint32_t previous_first_class = command_class(walker->first_command_by_type[type_index]);
     walker->first_command_by_type[type_index] = 255; /* stays for an empty payload */
@@ -296,15 +291,9 @@ static void walker_command(segment_walker *walker, uint8_t command) {
 
 static void update_stat(segment_walker *walker) {
     uint8_t *stats = walker->stats[walker->target & 31];
-    uint8_t index =
-        code_symbol(walker, STREAM_STAT_INDEX,
-                    walker->stat_previous_index | (uint32_t)walker->previous_command << 8);
-    uint8_t previous = stats[index];
-    uint8_t value = code_symbol_residual(
-        walker, STREAM_STAT_VALUE, index | (uint32_t)walker->stat_previous_residual << 8, previous);
+    uint8_t index = code_symbol(walker, STREAM_STAT_INDEX, walker->stat_previous_index);
     walker->stat_previous_index = index;
-    walker->stat_previous_residual = (uint8_t)(value - previous);
-    stats[index] = value;
+    stats[index] = code_symbol_residual(walker, STREAM_STAT_VALUE, index, stats[index]);
 }
 
 /* FORMAT.md 4.7 */
@@ -339,7 +328,6 @@ static void packet_entities(segment_walker *walker, bool is_delta) {
     if (is_delta) {
         walker->last_header = code_blob_residual(walker, STREAM_ENTITY_HEADER, walker->last_header);
     }
-    walker->packet_number++;
 
     uint32_t previous_number = 511; /* the number before entity 0 */
     while (!walker->is_failed) {
@@ -395,8 +383,6 @@ static void entity_delta(segment_walker *walker, uint32_t word) {
         number += 1024;
     }
     entity_state *entity = &walker->entities[number];
-    bool was_in_previous_packet = entity->last_packet == walker->packet_number - 1;
-    entity->last_packet = walker->packet_number;
 
     if ((bits & U_MODEL) != 0) {
         entity->model = code_blob_byte(walker, STREAM_ENTITY_MODEL);
@@ -414,7 +400,7 @@ static void entity_delta(segment_walker *walker, uint32_t word) {
     }
     for (uint32_t axis = 0; axis < 3; axis++) {
         bool is_origin_sent = (bits & entity_origin_bits[axis]) != 0;
-        entity_origin(walker, entity, axis, is_origin_sent, was_in_previous_packet);
+        entity_origin(walker, entity, axis, is_origin_sent);
         if ((bits & entity_angle_bits[axis]) != 0) {
             entity_angle(walker, entity, axis);
         }
@@ -435,8 +421,8 @@ static void entity_delta(segment_walker *walker, uint32_t word) {
 }
 
 /* FORMAT.md 5.5 */
-static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t axis, bool is_sent,
-                          bool was_in_previous_packet) {
+static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t axis,
+                          bool is_sent) {
     if (has_float_coords(&walker->protocol)) {
         float_origin(walker, STREAM_ENTITY_FLOAT_ORIGIN + axis, axis, is_sent,
                      &entity->float_origins[axis]);
@@ -449,9 +435,6 @@ static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t
     }
     uint32_t context = min_uint32(residual_bucket(track->residual), 17) |
                        min_uint32(residual_bucket(axis_track_velocity(track)), 17) << 5;
-    if (was_in_previous_packet) {
-        context |= 1 << 10;
-    }
     coded_uint16 coded =
         code_uint16(walker, STREAM_ENTITY_ORIGIN + axis, context, axis_track_predict_linear(track));
     axis_track_push(track, coded.value, coded.residual);
@@ -784,16 +767,9 @@ static void float_origin(segment_walker *walker, uint32_t stream, uint32_t axis,
 
 /* player_info_flags codes the flags as the bits that changed since previous. */
 static uint16_t player_info_flags(segment_walker *walker, uint16_t previous) {
-    uint32_t main_byte = walker_symbol(walker, STREAM_PLAYER_FLAGS, 0x8000 | (previous & 0x7fff));
-    uint32_t changed = (main_byte & 0x3f) | ((main_byte >> 6) & 1) << 10;
-    bool has_rare_change = (main_byte & 0x80) != 0;
-    if (has_rare_change) {
-        uint32_t rare_byte =
-            walker_symbol(walker, STREAM_PLAYER_FLAGS, 0x100 | ((previous >> 6) & 0xff));
-        uint32_t top_byte = walker_symbol(walker, STREAM_PLAYER_FLAGS, 0x200);
-        changed |= (rare_byte & 0xf) << 6 | (rare_byte >> 4) << 11 | (top_byte & 1) << 15;
-    }
-    uint16_t flags = (uint16_t)(changed ^ previous);
+    uint32_t low = walker_symbol(walker, STREAM_PLAYER_FLAGS, previous & 0xff);
+    uint32_t high = walker_symbol(walker, STREAM_PLAYER_FLAGS, 1 << 8 | previous >> 8);
+    uint16_t flags = (uint16_t)((low | high << 8) ^ previous);
     walker_write_uint16(walker, flags);
     return flags;
 }
@@ -831,8 +807,7 @@ static void player_origins_and_angles(segment_walker *walker, player_state *play
             continue;
         }
         uint32_t context = min_uint32(residual_bucket(track->residual), 23) |
-                           min_uint32(residual_bucket(axis_track_previous_velocity(track)), 23)
-                               << 5;
+                           min_uint32(residual_bucket(axis_track_velocity(track)), 23) << 5;
         coded_uint16 coded = code_uint16(walker, STREAM_PLAYER_ANGLE + axis, context,
                                          axis_track_predict_time_scaled(track, now, before));
         axis_track_push(track, coded.value, coded.residual);

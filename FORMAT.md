@@ -242,7 +242,7 @@ An id of 315 or above is an error.
 | 0 | `TIME` | structural | frame time byte |
 | 1 | `TYPE` | structural | frame type byte |
 | 2 | `COMMAND` | structural | svc command byte; 255 = end of payload, 0 = escape; the length bytes of a body without a layout (4.2) |
-| 3 | `PLAYER_FLAGS` | structural | playerinfo flags (1 to 3 symbols) |
+| 3 | `PLAYER_FLAGS` | structural | playerinfo flags (2 symbols) |
 | 4 | `PLAYER_FRAME` | structural | playerinfo frame (residual) |
 | 5 | `PLAYER_WEAPON_FRAME` | structural | playerinfo weapon frame (residual) |
 | 6 | `ENTITY_BITS` | structural | U_* high bits of the entity word, XOR previous |
@@ -428,16 +428,14 @@ Fresh for every segment; zero unless noted:
 | `previous_command` | u8 | 0 | reset to 0 at each payload start |
 | `first_command_by_type[8]` | u8 | 0 | per frame type (`type & 7`), section 4.5 |
 | `stat_previous_index` | u8 | 255 | reset to 255 at each payload start |
-| `stat_previous_residual` | u8 | 0 | reset to 0 at each payload start |
 | `last_header` | u8 | 0 | per segment |
 | `previous_temp_entity` | u8 | 0 | per segment |
 | `players[256]` | {flags u16, frame u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
 | `usercmd_previous_players[2]` | u8 | 0 | per segment |
 | `usercmds[256]` | {drop, msec, grid, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
-| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8, last_packet u32; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
+| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
 | `stats[32][256]` | u8 | 0 | per (target, stat index) |
 | `temp_entity_last[3]` | u16 | 0 | the latest temp-entity point, section 5.6 |
-| `packet_number` | u32 | 1 | packet counter |
 | `protocol` | ProtocolState | the transform header's | section 4.1 |
 
 ### 4.4 Segment walk and frames (`SegmentWalker::run`, `SegmentWalker::frame`)
@@ -477,7 +475,7 @@ before it is updated; TIME's uses the previous frame's time byte.
 
 ```
 previous_command = 0
-stat_previous_index = 255; stat_previous_residual = 0
+stat_previous_index = 255
 ti = ty & 7
 first_class = command_class(first_command_by_type[ti])   // the previous payload's
 first_command_by_type[ti] = 255
@@ -554,7 +552,7 @@ for the first), updated after `command()` returns.
 |---|---|
 | `SVC_PLAYER_INFO` | section 4.7 |
 | `SVC_PACKET_ENTITIES`, `SVC_DELTA_PACKET_ENTITIES` | section 4.8 |
-| `SVC_UPDATE_STAT` | `i = code_symbol(STAT_INDEX, stat_previous_index \| (previous_command << 8))`; `prev = stats[target][i]`; `v = code_symbol_residual(STAT_VALUE, i \| (stat_previous_residual << 8), prev)`; `stat_previous_index = i`; `stat_previous_residual = v - prev` (mod 256); `stats[target][i] = v` |
+| `SVC_UPDATE_STAT` | `i = code_symbol(STAT_INDEX, stat_previous_index)`; `stat_previous_index = i`; `stats[target][i] = code_symbol_residual(STAT_VALUE, i, stats[target][i])` |
 | `SVC_SOUND` | section 4.9 |
 | `SVC_TEMP_ENTITY` | section 4.10 |
 | `SVC_NAILS`, `SVC_NAILS_2` | `copy_command_body(NAILS, c)` |
@@ -583,27 +581,17 @@ each).
 `player_info_flags(prev)` codes the 16-bit flags as `x = flags XOR prev`:
 
 ```
-a = symbol(PLAYER_FLAGS, 0x8000 | (prev & 0x7fff))
-x = (a & 0x3f) | (((a >> 6) & 1) << 10)
-if a & 0x80:                                     // a rare bit changed
-    b1 = symbol(PLAYER_FLAGS, 0x100 | ((prev >> 6) & 0xff))
-    b2 = symbol(PLAYER_FLAGS, 0x200)
-    x |= ((b1 & 0xf) << 6) | ((b1 >> 4) << 11) | ((b2 & 1) << 15)
-flags = x ^ prev
+low  = symbol(PLAYER_FLAGS, prev & 0xff)             // x bits 0-7
+high = symbol(PLAYER_FLAGS, 0x100 | (prev >> 8))     // x bits 8-15
+flags = (low | (high << 8)) ^ prev
 write flags as 2 bytes, low byte first
 ```
-
-Symbol `a`: bits 0-5 are `x` bits 0-5, bit 6 is `x` bit 10, bit 7 says a
-rare bit changed. `b1`: low nibble `x` bits 6-9, high nibble `x` bits
-11-14. `b2`: bit 0 is `x` bit 15. The three contexts do not overlap:
-0x8000-0xFFFF, 0x100-0x1FF and 0x200.
 
 ### 4.8 Packet entities (`SegmentWalker::packet_entities`, `SegmentWalker::entity_delta`)
 
 ```
 if c == SVC_DELTA_PACKET_ENTITIES: h = code_blob_residual(ENTITY_HEADER, last_header); last_header = h
 prev = -1 (i32)
-packet_number += 1 (wrapping)
 loop:
     if error: break
     d = blob_byte(ENTITY_GAP)
@@ -636,8 +624,6 @@ if bits & U_FTE_EVEN_MORE and protocol.fte != 0:
     if more & U_FTE_YET_MORE: more |= code_symbol(ENTITY_MORE, 0x8001) << 8
 if more & U_FTE_ENTITY_DBL:   number += 512
 if more & U_FTE_ENTITY_DBL_2: number += 1024
-in_previous = (entities[number].last_packet == packet_number - 1)    // wrapping
-entities[number].last_packet = packet_number
 es = copy of entities[number]
 if bits & U_MODEL:              es.model = code_blob_byte(ENTITY_MODEL)
 elif more & U_FTE_MODEL_DBL:    code_blob_bytes(ENTITY_MODEL, 2)                    // model not updated
@@ -647,7 +633,7 @@ if bits & U_COLOR_MAP: code_blob_byte(ENTITY_MISC)
 if bits & U_SKIN:      code_blob_byte(ENTITY_MISC)
 if bits & U_EFFECTS:   code_blob_byte(ENTITY_MISC)
 for i in 0..3 over (U_ORIGIN_1, U_ANGLE_1), (U_ORIGIN_2, U_ANGLE_2), (U_ORIGIN_3, U_ANGLE_3):
-    entity_origin(es, i, bits & origin_i, in_previous)               // section 5.5
+    entity_origin(es, i, bits & origin_i)                            // section 5.5
     if bits & angle_i:
         if protocol.has_fte_float_coords:
             code_symbol(ENTITY_ANGLE, 3 | (model << 6))
@@ -668,7 +654,6 @@ entities[number] = es
   extended `number`. `entities[w & 511].bits` is written before
   `entity_delta`; if `number != w & 511`, the final `entities[number] = es`
   writes back `entities[number]`'s own `bits`.
-* `es` is copied after `last_packet` is set, so the write-back keeps it.
 * Origins and angles alternate in wire order (origin 1, angle 1, origin 2,
   angle 2, origin 3, angle 3). `entity_origin` runs for every axis, sent or
   not.
@@ -819,13 +804,12 @@ div_round(a i32, b i32 > 0) -> i32:          // halves round away from zero
 ```
 
 `AxisTrack`: the latest 16-bit values of one player or entity on one axis.
-`last, previous, before_previous: u16; residual: i32` (the residual of a
+`last, previous: u16; residual: i32` (the residual of a
 16-bit field: it fits 16 bits).
 
 ```
-velocity          = (last - previous) as i16 as i32
-previous_velocity = (previous - before_previous) as i16 as i32
-push(v, r):  before_previous = previous; previous = last; last = v; residual = r
+velocity     = (last - previous) as i16 as i32
+push(v, r):  previous = last; last = v; residual = r
 hold():      push(last, 0)                   // a value left out of its update did not change
 predict_linear() -> u16:
     return last + (velocity as u16)                                  // mod 2^16
@@ -892,7 +876,7 @@ if not flags & (DF_ANGLES << a):
     s.hold()
 else:
     pred = s.predict_time_scaled(now, before)
-    f    = [residual_bucket(s.residual), residual_bucket(s.previous_velocity)]
+    f    = [residual_bucket(s.residual), residual_bucket(s.velocity)]
     v, r = code_u16(19 + a, f, pred)
     s.push(v, r)
 ```
@@ -906,14 +890,14 @@ Called by `entity_delta` (4.8) for every axis of every entity word, with
 2047):
 
 ```
-entity_origin(es, a, sent, in_previous):
+entity_origin(es, a, sent):
     if protocol.has_float_coords:                       // stream 30 + a
         float_origin(30 + a, a, sent, es.float_origins[a])
     elif not sent:
         es.origins[a].hold()
     else:                                               // stream 22 + a
         s    = es.origins[a]
-        f    = [residual_bucket(s.residual), residual_bucket(s.velocity), in_previous ? 1 : 0]
+        f    = [residual_bucket(s.residual), residual_bucket(s.velocity)]
         v, r = code_u16(22 + a, f, s.predict_linear())
         s.push(v, r)
 ```
@@ -1099,7 +1083,7 @@ min(v, m)`:
 |---|---|
 | 16-18 | `c(f0, 19) \| c(f1, 19) << 5` |
 | 19-21 | `c(f0, 23) \| c(f1, 23) << 5` |
-| 22-24 | `c(f0, 17) \| c(f1, 17) << 5 \| f2 << 10` |
+| 22-24 | `c(f0, 17) \| c(f1, 17) << 5` |
 | 25, 26 | `f0 \| f1 << 4` |
 | 27-32 | `c(f0, 63) \| f1 << 6` |
 | 33 | `c(f0, 23) \| c(f1, 23) << 5 \| f2 << 10` |
@@ -1428,8 +1412,6 @@ its blob parser (rule 10) on its own.
     * **Escape** (section 4.5): when the next command byte is 0, unknown to the sizer, or
       its body does not fit before the payload end. `n` is the length of the rest of the
       payload; the end (255) follows.
-    * **Player flags** (section 4.7): bit 7 of `a` is set exactly when `x & ~0x43f != 0`;
-      `b2` is 0 or 1.
     * **Entity gap** (section 4.8): `d = ((e - prev - 1) & 511) + 1` (1..512), coded
       directly if `d < 255`, else as 255 followed by the two bytes of `d`.
     * **Temp entity** (section 4.10): a payload with a type the row of 23 does not size is

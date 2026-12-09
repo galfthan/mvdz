@@ -20,7 +20,6 @@ type segmentWalker struct {
 	previousCommand        uint8
 	firstCommandByType     [8]uint8
 	statPreviousIndex      uint8
-	statPreviousResidual   uint8
 	lastHeader             uint8
 	previousTempEntity     uint8
 	players                [256]playerState
@@ -28,7 +27,6 @@ type segmentWalker struct {
 	usercmds               [256]usercmdState
 	entities               [2048]entityState
 	stats                  [32][256]uint8
-	packetNumber           uint32
 	tempEntityLast         [3]uint16
 }
 
@@ -38,7 +36,6 @@ func newWalker(segment []byte, streams *segmentStreams) *segmentWalker {
 		streams:           streams,
 		protocol:          streams.protocol,
 		statPreviousIndex: 255,
-		packetNumber:      1,
 	}
 }
 
@@ -115,7 +112,6 @@ func (walker *segmentWalker) escape() {
 func (walker *segmentWalker) payload(frameType uint8) {
 	walker.previousCommand = 0
 	walker.statPreviousIndex = 255
-	walker.statPreviousResidual = 0
 	typeIndex := frameType & 7
 	previousFirstClass := commandClass(walker.firstCommandByType[typeIndex])
 	walker.firstCommandByType[typeIndex] = 255 // stays for an empty payload
@@ -183,12 +179,9 @@ func (walker *segmentWalker) command(command uint8) {
 
 func (walker *segmentWalker) updateStat() {
 	stats := &walker.stats[walker.target&31]
-	index := walker.codeSymbol(streamStatIndex, uint16(walker.statPreviousIndex)|uint16(walker.previousCommand)<<8)
-	previous := stats[index]
-	value := walker.codeSymbolResidual(streamStatValue, uint16(index)|uint16(walker.statPreviousResidual)<<8, previous)
+	index := walker.codeSymbol(streamStatIndex, uint16(walker.statPreviousIndex))
 	walker.statPreviousIndex = index
-	walker.statPreviousResidual = value - previous
-	stats[index] = value
+	stats[index] = walker.codeSymbolResidual(streamStatValue, uint16(index), stats[index])
 }
 
 // FORMAT.md 4.7
@@ -222,7 +215,6 @@ func (walker *segmentWalker) packetEntities(isDelta bool) {
 	if isDelta {
 		walker.lastHeader = walker.codeBlobResidual(streamEntityHeader, walker.lastHeader)
 	}
-	walker.packetNumber++
 
 	previousNumber := -1
 	for walker.err == nil {
@@ -283,8 +275,6 @@ func (walker *segmentWalker) entityDelta(word uint16) {
 		number += 1024
 	}
 	entity := &walker.entities[number]
-	wasInPreviousPacket := entity.lastPacket == walker.packetNumber-1
-	entity.lastPacket = walker.packetNumber
 
 	if bits&uModel != 0 {
 		entity.model = walker.codeBlobByte(streamEntityModel)
@@ -301,7 +291,7 @@ func (walker *segmentWalker) entityDelta(word uint16) {
 	}
 	for axis := range 3 {
 		isOriginSent := bits&entityOriginBits[axis] != 0
-		walker.entityOrigin(entity, axis, isOriginSent, wasInPreviousPacket)
+		walker.entityOrigin(entity, axis, isOriginSent)
 		if bits&entityAngleBits[axis] != 0 {
 			walker.entityAngle(entity, axis)
 		}
@@ -322,7 +312,7 @@ func (walker *segmentWalker) entityDelta(word uint16) {
 }
 
 // FORMAT.md 5.5
-func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent, wasInPreviousPacket bool) {
+func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent bool) {
 	if walker.protocol.hasFloatCoords() {
 		walker.floatOrigin(streamEntityFloatOrigin+axis, axis, isSent, &entity.floatOrigins[axis])
 		return
@@ -333,9 +323,6 @@ func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent,
 		return
 	}
 	context := min(residualBucket(int32(track.residual)), 17) | min(residualBucket(track.velocity()), 17)<<5
-	if wasInPreviousPacket {
-		context |= 1 << 10
-	}
 	value, residual := walker.codeUint16(streamEntityOrigin+axis, context, track.predictLinear())
 	track.push(value, residual)
 }
@@ -719,21 +706,9 @@ func (walker *segmentWalker) sourceHiddenTag() uint8 {
 // playerInfoFlags codes the flags as the bits that changed since previous.
 func (walker *segmentWalker) playerInfoFlags(previous uint16) uint16 {
 	sourceChanged := walker.peekUint16() ^ previous
-	sourceMain := uint8(sourceChanged&0x3f) | uint8((sourceChanged>>10)&1)<<6
-	if sourceChanged&^0x43f != 0 {
-		sourceMain |= 0x80
-	}
-	mainByte := uint16(walker.symbol(streamPlayerFlags, 0x8000|(previous&0x7fff), sourceMain))
-	changed := (mainByte & 0x3f) | (((mainByte >> 6) & 1) << 10)
-	hasRareChange := mainByte&0x80 != 0
-	if hasRareChange {
-		sourceRare := uint8((sourceChanged>>6)&0xf) | uint8((sourceChanged>>11)&0xf)<<4
-		sourceTop := uint8(sourceChanged >> 15)
-		rareByte := uint16(walker.symbol(streamPlayerFlags, 0x100|((previous>>6)&0xff), sourceRare))
-		topByte := uint16(walker.symbol(streamPlayerFlags, 0x200, sourceTop))
-		changed |= ((rareByte & 0xf) << 6) | ((rareByte >> 4) << 11) | ((topByte & 1) << 15)
-	}
-	flags := changed ^ previous
+	low := walker.symbol(streamPlayerFlags, previous&0xff, uint8(sourceChanged))
+	high := walker.symbol(streamPlayerFlags, 1<<8|previous>>8, uint8(sourceChanged>>8))
+	flags := (uint16(low) | uint16(high)<<8) ^ previous
 	walker.writeUint16(flags)
 	return flags
 }
@@ -764,7 +739,7 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 			track.hold()
 			continue
 		}
-		context := min(residualBucket(int32(track.residual)), 23) | min(residualBucket(track.previousVelocity()), 23)<<5
+		context := min(residualBucket(int32(track.residual)), 23) | min(residualBucket(track.velocity()), 23)<<5
 		value, residual := walker.codeUint16(streamPlayerAngle+axis, context, track.predictTimeScaled(now, before))
 		track.push(value, residual)
 	}
@@ -805,7 +780,6 @@ type entityState struct {
 	frame          uint8
 	model          uint8
 	bits           uint8
-	lastPacket     uint32
 	origins        [3]axisTrack  // FORMAT.md 5.5
 	floatOrigins   [3]floatTrack // FORMAT.md 5.2
 }

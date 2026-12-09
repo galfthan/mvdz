@@ -2,20 +2,15 @@ package mvdz
 
 // axisTrack is the 16-bit history of one axis, FORMAT.md 5.2.
 type axisTrack struct {
-	last, previous, beforePrevious uint16
-	residual                       int16
+	last, previous uint16
+	residual       int16
 }
 
 func (track *axisTrack) velocity() int32 {
 	return int32(int16(track.last - track.previous))
 }
 
-func (track *axisTrack) previousVelocity() int32 {
-	return int32(int16(track.previous - track.beforePrevious))
-}
-
 func (track *axisTrack) push(value uint16, residual int32) {
-	track.beforePrevious = track.previous
 	track.previous = track.last
 	track.last = value
 	track.residual = int16(residual)

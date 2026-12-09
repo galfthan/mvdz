@@ -40,11 +40,9 @@ pub(crate) struct SegmentWalker<'a, const IS_ENCODE: bool> {
     target: u8,
     last_type: u8,
     previous_command: u8,
-    packet_number: u32,
     last_time_byte: u8,
     first_command_by_type: [u8; 8],
     stat_previous_index: u8,
-    stat_previous_residual: u8,
     last_header: u8,
     previous_temp_entity: u8,
     usercmd_previous_players: [u8; 2],
@@ -68,11 +66,9 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
             target: 0,
             last_type: 0,
             previous_command: 0,
-            packet_number: 1,
             last_time_byte: 0,
             first_command_by_type: [0; 8],
             stat_previous_index: 255,
-            stat_previous_residual: 0,
             last_header: 0,
             previous_temp_entity: 0,
             usercmd_previous_players: [0; 2],
@@ -151,7 +147,6 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     fn payload(&mut self, frame_type: u8) {
         self.previous_command = 0;
         self.stat_previous_index = 255;
-        self.stat_previous_residual = 0;
         let type_index = (frame_type & 7) as usize;
         let previous_first_class = u32::from(command_class(self.first_command_by_type[type_index]));
         self.first_command_by_type[type_index] = 255;
@@ -210,19 +205,14 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
             }
             SVC_UPDATE_STAT => {
                 let player = (self.target & 31) as usize;
-                let stat = self.io.code_symbol(
-                    STAT_INDEX,
-                    u32::from(self.stat_previous_index) | u32::from(self.previous_command) << 8,
-                );
-                let previous = self.stats[player][stat as usize];
-                let value = self.io.code_symbol_residual(
-                    STAT_VALUE,
-                    u32::from(stat) | u32::from(self.stat_previous_residual) << 8,
-                    previous,
-                );
+                let stat = self
+                    .io
+                    .code_symbol(STAT_INDEX, u32::from(self.stat_previous_index));
                 self.stat_previous_index = stat;
-                self.stat_previous_residual = value.wrapping_sub(previous);
-                self.stats[player][stat as usize] = value;
+                let value = &mut self.stats[player][stat as usize];
+                *value = self
+                    .io
+                    .code_symbol_residual(STAT_VALUE, u32::from(stat), *value);
             }
             SVC_SOUND => self.sound(),
             SVC_TEMP_ENTITY => self.temp_entity(),
@@ -279,7 +269,6 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
             self.last_header = header;
         }
         let mut previous_number: i32 = -1;
-        self.packet_number = self.packet_number.wrapping_add(1);
         while !self.io.has_error {
             let source_word = self.io.peek_u16();
             // a word of 0 ends the packet
@@ -352,8 +341,6 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
             number += 1024;
         }
         let entity = &mut self.entities[number];
-        let was_in_previous_packet = entity.last_packet == self.packet_number.wrapping_sub(1);
-        entity.last_packet = self.packet_number;
         if bits & U_MODEL != 0 {
             entity.model = self.io.code_blob_byte(ENTITY_MODEL);
         } else if more & U_FTE_MODEL_DBL != 0 {
@@ -376,13 +363,8 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
         let entity_bits = ENTITY_ORIGIN_BITS.into_iter().zip(ENTITY_ANGLE_BITS);
         for (axis, (origin_bit, angle_bit)) in entity_bits.enumerate() {
             let is_origin_sent = bits & origin_bit != 0;
-            self.io.entity_origin(
-                entity,
-                axis,
-                is_origin_sent,
-                was_in_previous_packet,
-                has_float_coords,
-            );
+            self.io
+                .entity_origin(entity, axis, is_origin_sent, has_float_coords);
             if bits & angle_bit != 0 {
                 if self.protocol.has_fte_float_coords() {
                     self.io.code_symbol(ENTITY_ANGLE, 3 | model << 6);
@@ -893,32 +875,13 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
         len.unwrap_or(0) as u32
     }
 
-    /// `changed = flags ^ previous`. The main byte: the often-toggling bits (axes 0-5,
-    /// weapon frame 10) and an escape bit; only on escape do bits 6-9, 11-14, then 15 follow.
+    /// `flags ^ previous`, a byte at a time, each under that byte of `previous`.
     fn player_info_flags(&mut self, previous: u16) -> u16 {
-        let source_changed = self.peek_u16() ^ previous;
-        let source_rare_bits = source_changed & !0x43f;
-        let source_main = (source_changed & 0x3f) as u8
-            | (((source_changed >> 10) & 1) as u8) << 6
-            | u8::from(source_rare_bits != 0) << 7;
-        // bit 15 keeps the main contexts clear of the other two (0x100-0x1ff, 0x200)
-        let context = 0x8000 | u32::from(previous & 0x7fff);
-        let main_byte = u16::from(self.symbol(PLAYER_FLAGS, context, source_main));
-        let mut changed = (main_byte & 0x3f) | ((main_byte >> 6) & 1) << 10;
-        let has_rare_change = main_byte & 0x80 != 0;
-        if has_rare_change {
-            let source_rare =
-                ((source_changed >> 6) & 0xf) as u8 | (((source_changed >> 11) & 0xf) as u8) << 4;
-            let rare_byte = u16::from(self.symbol(
-                PLAYER_FLAGS,
-                0x100 | u32::from((previous >> 6) & 0xff),
-                source_rare,
-            ));
-            let source_top = (source_changed >> 15) as u8;
-            let top_byte = u16::from(self.symbol(PLAYER_FLAGS, 0x200, source_top));
-            changed |= (rare_byte & 0xf) << 6 | (rare_byte >> 4) << 11 | (top_byte & 1) << 15;
-        }
-        let flags = changed ^ previous;
+        let [previous_low, previous_high] = previous.to_le_bytes();
+        let [source_low, source_high] = (self.peek_u16() ^ previous).to_le_bytes();
+        let low = self.symbol(PLAYER_FLAGS, u32::from(previous_low), source_low);
+        let high = self.symbol(PLAYER_FLAGS, 1 << 8 | u32::from(previous_high), source_high);
+        let flags = u16::from_le_bytes([low, high]) ^ previous;
         self.write_u16(flags);
         flags
     }
@@ -955,8 +918,8 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
                 track.hold();
                 continue;
             }
-            let context = clamped_bucket(track.residual(), 23)
-                | clamped_bucket(track.previous_velocity(), 23) << 5;
+            let context =
+                clamped_bucket(track.residual(), 23) | clamped_bucket(track.velocity(), 23) << 5;
             let prediction = track.predict_time_scaled(time_deltas);
             let (value, residual) = self.code_u16(PLAYER_ANGLE + axis, context, prediction);
             track.push(value, residual);
@@ -970,7 +933,6 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
         entity: &mut EntityState,
         axis: usize,
         is_sent: bool,
-        was_in_previous_packet: bool,
         has_float_coords: bool,
     ) {
         if has_float_coords {
@@ -983,9 +945,8 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
             track.hold();
             return;
         }
-        let context = clamped_bucket(track.residual(), 17)
-            | clamped_bucket(track.velocity(), 17) << 5
-            | u32::from(was_in_previous_packet) << 10;
+        let context =
+            clamped_bucket(track.residual(), 17) | clamped_bucket(track.velocity(), 17) << 5;
         let (value, residual) =
             self.code_u16(ENTITY_ORIGIN + axis, context, track.predict_linear());
         track.push(value, residual);
@@ -1037,7 +998,6 @@ struct EntityState {
     frame: u8,
     model: u8,
     bits: u8,
-    last_packet: u32,
     origins: [AxisTrack; 3],        // FORMAT.md 5.5
     float_origins: [FloatTrack; 3], // FORMAT.md 5.2
 }

@@ -2,7 +2,6 @@
 typedef struct axis_track {
     uint16_t last;
     uint16_t previous;
-    uint16_t before_previous;
     int16_t residual;
 } axis_track;
 
@@ -22,12 +21,7 @@ static int32_t axis_track_velocity(const axis_track *track) {
     return (int16_t)(track->last - track->previous);
 }
 
-static int32_t axis_track_previous_velocity(const axis_track *track) {
-    return (int16_t)(track->previous - track->before_previous);
-}
-
 static void axis_track_push(axis_track *track, uint16_t value, int32_t residual) {
-    track->before_previous = track->previous;
     track->previous = track->last;
     track->last = value;
     track->residual = (int16_t)residual;
