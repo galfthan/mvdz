@@ -1,4 +1,6 @@
-/target
-/target-*
+target/
+target-*/
 *.mvdz
-!tests/vectors/*.mvdz
+!vectors/*.mvdz
+/demos/
+/testdata/

@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
 
+# The Rust implementation is in mvdz_rust
+defaults:
+  run:
+    working-directory: mvdz_rust
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -12,28 +17,27 @@ jobs:
     env:
       TARGET: x86_64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
       # zstd-sys compiles libzstd: a musl C compiler
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      # mimalloc: musl's allocator costs 15-40 % (BENCHMARKS.md)
       - name: Build (baseline x86-64 and x86-64-v3)
         run: |
-          cargo build --release --locked --features mimalloc --target "$TARGET"
+          cargo build --release --locked --target "$TARGET"
           RUSTFLAGS="-C target-cpu=x86-64-v3" CARGO_TARGET_DIR=target-v3 \
-            cargo build --release --locked --features mimalloc --target "$TARGET"
+            cargo build --release --locked --target "$TARGET"
 
       - name: Smoke test
         run: |
           for bin in target/$TARGET/release/mvdz target-v3/$TARGET/release/mvdz; do
-            "$bin" decompress -f tests/vectors/duel.normal.mvdz demo.mvd
+            "$bin" decompress -f ../vectors/duel.normal.mvdz demo.mvd
             "$bin" compress -f demo.mvd
-            "$bin" decompress -f --trusted demo.mvdz back.mvd
+            "$bin" decompress -f demo.mvdz back.mvd
             cmp demo.mvd back.mvd
-            sha256sum demo.mvd | grep -q "$(grep '^duel.normal.mvdz' tests/vectors/MANIFEST.tsv | cut -f2)"
+            sha256sum demo.mvd | grep -q "$(grep '^duel.normal.mvdz' ../vectors/MANIFEST.tsv | cut -f2)"
             "$bin" info demo.mvdz > /dev/null
             echo "$bin: ok"
           done
@@ -46,10 +50,9 @@ jobs:
             dir=target; [ -n "$variant" ] && dir=target-v3
             name="mvdz-$version-$TARGET$variant"
             mkdir "$name"
-            cp "$dir/$TARGET/release/mvdz" "$dir/$TARGET/release/libmvdz.a" "$name/"
+            cp "$dir/$TARGET/release/mvdz" "$name/"
             strip "$name/mvdz"
-            strip --strip-debug "$name/libmvdz.a"
-            cp include/mvdz.h LICENSE README.md "$name/"
+            cp ../LICENSE ../README.md "$name/"
             tar czf "dist/$name.tar.gz" "$name"
           done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
@@ -59,7 +62,7 @@ jobs:
         run: |
           # the newest CHANGELOG entry, and which download to take
           # (relative links made absolute: the notes are not shown in the tree)
-          awk '/^## /{n++} n==1' CHANGELOG.md \
+          awk '/^## /{n++} n==1' ../CHANGELOG.md \
             | sed "s#](\([A-Za-z][^):]*\))#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1)#g" > notes.md
           cat >> notes.md <<'NOTES'
 
