@@ -269,36 +269,30 @@ fn raw_model_len(own_count: usize, alphabet_size: usize) -> Option<usize> {
         .then_some(OWN_COUNT_SIZE + 2 * own_count + (own_count + 1) * alphabet_size)
 }
 
-// Context-map entry: a `pool` offset (search table), or with a flag a lookup table offset,
-// the only symbol of its table, or empty.
+// Context-map entry: the offset of a table in `pool`, or with a flag the only symbol of its
+// table, or empty.
 const ENTRY_EMPTY: u32 = 1 << 31;
-const ENTRY_LOOKUP: u32 = 1 << 30;
-const ENTRY_SINGLE: u32 = 1 << 29;
+const ENTRY_SINGLE: u32 = 1 << 30;
 
-/// A search table in `pool` is `[0, c1, .., cn = FREQUENCY_TOTAL, pad..]` (16*chunks + 1
-/// entries), then its 16*chunks symbols: one or two cache lines.
+/// A table has this many ranges of `RANGE_SIZE` slots.
+const RANGE_COUNT: usize = 128;
+const RANGE_SIZE: u32 = FREQUENCY_TOTAL / RANGE_COUNT as u32;
+
+// Descriptor of a symbol: the symbol, its first slot and its frequency, which is 1 to 4095
+// in a table of several symbols.
+const FIRST_SLOT_SHIFT: u32 = 8;
+const FREQUENCY_SHIFT: u32 = 20;
+const FIRST_SLOT_MASK: u32 = FREQUENCY_TOTAL - 1;
+
+/// A table in `pool` is `RANGE_COUNT` range entries, then a descriptor for each present
+/// symbol in slot order. The entry of a range that one symbol covers is that symbol's
+/// descriptor; of any other range, the index in the table of the first descriptor with
+/// slots in the range (below `1 << FREQUENCY_SHIFT`: no frequency).
 #[derive(Debug)]
 pub(crate) struct DecoderModel {
     map: Vec<u32>,
     fallback: u32,
-    chunks: usize,
-    pool: Vec<u16>,
-    lookup_tables: Vec<u32>,
-}
-
-/// The cold tables only; about 6 % slower than the SSE2 search it replaced, which needs
-/// `unsafe`. ponytail: `std::simd` once stable.
-#[inline(always)]
-fn count_le(table: &[u16], chunks: usize, slot: u32) -> usize {
-    let slot = slot as u16;
-    // one counter per lane: the compiler vectorizes this form
-    let mut counts = [0u16; 16];
-    for chunk in table[..16 * chunks].as_chunks::<16>().0 {
-        for lane in 0..16 {
-            counts[lane] += u16::from(chunk[lane] <= slot);
-        }
-    }
-    counts.iter().map(|&count| usize::from(count)).sum()
+    pool: Vec<u32>,
 }
 
 /// Own contexts, quantized counts of every table (the fallback first).
@@ -363,83 +357,28 @@ fn read_model(
     alphabet_size: usize,
     table_memory: &TableMemory,
 ) -> Result<DecoderModel> {
-    /// Wider tables, and hot ones, decode with a slot lookup table instead of a search.
-    const SEARCH_MAX: usize = 64;
-    /// Estimated symbols coded with a table from which its lookup table pays off.
-    const LOOKUP_MIN_USE: u64 = 1 << 14;
-    /// Of a model, beside its wide tables: the memory does not grow with the demo.
-    const HOT_LOOKUP_MAX: usize = 16;
     let (keys, quantized_tables) = read_model_header(header, alphabet_size)?;
     // present (frequency >= 1) exactly when the quantized count is non-zero (`normalize`):
     // the layout is known before any table is built
-    let present_count = |quantized: &[u8]| quantized.iter().filter(|&&count| count > 0).count();
-    // the quantized counts are within a sqrt(2) step of the real ones: their weights sum
-    // to about the symbols the table codes in the file
-    let estimated_use = |quantized: &[u8]| {
-        let weights = quantized
-            .iter()
-            .map(|&count| quantized_weight(u32::from(count)));
-        weights.sum::<u64>() >> 16
-    };
-    let mut uses: Vec<u64> = (quantized_tables.chunks(alphabet_size))
-        .map(estimated_use)
-        .collect();
-    uses.sort_unstable_by(|a, b| b.cmp(a));
-    let hot_min_use = uses
-        .get(HOT_LOOKUP_MAX)
-        .map_or(LOOKUP_MIN_USE, |&next_use| LOOKUP_MIN_USE.max(next_use + 1));
-    let is_single = |quantized: &[u8]| present_count(quantized) == 1;
-    let is_lookup = |quantized: &[u8]| {
-        !is_single(quantized)
-            && (present_count(quantized) > SEARCH_MAX || estimated_use(quantized) >= hot_min_use)
-    };
-    // one chunk count for every search table: a fixed trip count avoids mispredicted exits
-    let chunks = quantized_tables
+    let pool_len: usize = quantized_tables
         .chunks(alphabet_size)
-        .filter(|quantized| !is_lookup(quantized))
-        .map(present_count)
-        .filter(|&count| count > 1)
-        .max()
-        .unwrap_or(1)
-        .div_ceil(16);
-    let (mut pool_len, mut lookup_len) = (0usize, 0usize);
-    for quantized in quantized_tables.chunks(alphabet_size) {
-        if is_lookup(quantized) {
-            lookup_len += FREQUENCY_TOTAL as usize;
-        } else if present_count(quantized) > 1 {
-            pool_len += 2 * 16 * chunks + 1;
-        }
+        .map(|quantized| quantized.iter().filter(|&&count| count > 0).count())
+        .filter(|&present_count| present_count > 1)
+        .map(|present_count| RANGE_COUNT + present_count)
+        .sum();
+    if pool_len >= ENTRY_SINGLE as usize {
+        return Err(Error::Corrupt("model size"));
     }
     let map_len = keys.last().map_or(0, |&context| context as usize + 1);
-    table_memory.reserve((pool_len * 2 + lookup_len * 4 + map_len * 4) as u64)?;
+    table_memory.reserve(((pool_len + map_len) * 4) as u64)?;
     let mut model = DecoderModel {
         map: try_with_capacity(map_len)?,
         fallback: ENTRY_EMPTY,
-        chunks,
         pool: try_with_capacity(pool_len)?,
-        lookup_tables: try_with_capacity(lookup_len)?,
     };
     let mut entries = try_with_capacity(keys.len() + 1)?;
     for quantized in quantized_tables.chunks(alphabet_size) {
-        let table =
-            Table::from_quantized(quantized.iter().map(|&count| u32::from(count)).collect());
-        let present_symbols: Vec<usize> = (0..alphabet_size)
-            .filter(|&symbol| table.frequencies[symbol] > 0)
-            .collect();
-        let entry = if present_symbols.is_empty() {
-            ENTRY_EMPTY
-        } else if let [symbol] = present_symbols[..] {
-            ENTRY_SINGLE | symbol as u32
-        } else if is_lookup(quantized) {
-            model.push_lookup_table(&table, &present_symbols)
-        } else {
-            model.push_search_table(&table, &present_symbols)
-        };
-        entries.push(entry);
-    }
-    let entry_max = ENTRY_SINGLE as usize;
-    if model.pool.len() >= entry_max || model.lookup_tables.len() >= entry_max {
-        return Err(Error::Corrupt("model size"));
+        entries.push(model.push_table(quantized));
     }
     model.fallback = entries[0];
     model.map.resize(map_len, model.fallback);
@@ -452,42 +391,62 @@ fn read_model(
 static EMPTY_MODEL: DecoderModel = DecoderModel {
     map: Vec::new(),
     fallback: ENTRY_EMPTY,
-    chunks: 1,
     pool: Vec::new(),
-    lookup_tables: Vec::new(),
 };
 
 impl DecoderModel {
-    /// The entry of a cold, narrow table: its offset in `pool`.
-    fn push_search_table(&mut self, table: &Table, present_symbols: &[usize]) -> u32 {
-        let width = 16 * self.chunks;
-        let offset = self.pool.len() as u32;
-        self.pool.push(0);
-        for &symbol in present_symbols {
-            self.pool.push(table.cumulative[symbol + 1] as u16);
+    /// The context-map entry of a table. A table of several symbols goes to `pool`.
+    fn push_table(&mut self, quantized: &[u8]) -> u32 {
+        // the present symbols alone: the others add nothing to `normalize`
+        let present_symbols: Vec<usize> = (0..quantized.len())
+            .filter(|&symbol| quantized[symbol] > 0)
+            .collect();
+        match present_symbols[..] {
+            [] => return ENTRY_EMPTY,
+            [symbol] => return ENTRY_SINGLE | symbol as u32,
+            _ => {}
         }
-        self.pool.resize(offset as usize + 1 + width, 0x7fff);
-        for &symbol in present_symbols {
-            self.pool.push(symbol as u16);
-        }
-        self.pool.resize(offset as usize + 1 + 2 * width, 0);
-        offset
-    }
-    /// `ENTRY_LOOKUP` and the table's offset in `lookup_tables`. A slot: the symbol, its
-    /// frequency less one, its offset into it.
-    fn push_lookup_table(&mut self, table: &Table, present_symbols: &[usize]) -> u32 {
-        let offset = self.lookup_tables.len();
-        self.lookup_tables
-            .resize(offset + FREQUENCY_TOTAL as usize, 0);
-        let lookup_table = &mut self.lookup_tables[offset..];
-        for &symbol in present_symbols {
-            for slot in table.cumulative[symbol]..table.cumulative[symbol + 1] {
-                lookup_table[slot as usize] = symbol as u32
-                    | (table.frequencies[symbol] - 1) << 8
-                    | (slot - table.cumulative[symbol]) << 20;
+        let weights: Vec<u64> = (present_symbols.iter())
+            .map(|&symbol| quantized_weight(u32::from(quantized[symbol])))
+            .collect();
+        let frequencies = normalize(&weights, FREQUENCY_TOTAL);
+        let offset = self.pool.len();
+        self.pool.resize(offset + RANGE_COUNT, 0);
+        let mut first_slot = 0;
+        for (&symbol, frequency) in present_symbols.iter().zip(frequencies) {
+            let end_slot = first_slot + frequency;
+            let descriptor =
+                symbol as u32 | first_slot << FIRST_SLOT_SHIFT | frequency << FREQUENCY_SHIFT;
+            let descriptor_index = (self.pool.len() - offset) as u32;
+            self.pool.push(descriptor);
+            // every range belongs to the symbol its first slot is in
+            for range in first_slot.div_ceil(RANGE_SIZE)..end_slot.div_ceil(RANGE_SIZE) {
+                let is_covered = (range + 1) * RANGE_SIZE <= end_slot;
+                self.pool[offset + range as usize] = if is_covered {
+                    descriptor
+                } else {
+                    descriptor_index
+                };
             }
+            first_slot = end_slot;
         }
-        ENTRY_LOOKUP | offset as u32
+        offset as u32
+    }
+    /// The descriptor of the symbol that holds `slot`, in the table at `offset`.
+    #[inline(always)]
+    fn descriptor(&self, offset: usize, slot: u32) -> Option<u32> {
+        let table = &self.pool[offset..];
+        let range_entry = table[(slot / RANGE_SIZE) as usize];
+        if range_entry >> FREQUENCY_SHIFT != 0 {
+            return Some(range_entry);
+        }
+        // at most `RANGE_SIZE` symbols share a range, and the last symbol ends at the
+        // last slot: the search ends within the table
+        let descriptors = table[range_entry as usize..].iter().copied();
+        descriptors.into_iter().find(|&descriptor| {
+            let first_slot = (descriptor >> FIRST_SLOT_SHIFT) & FIRST_SLOT_MASK;
+            slot < first_slot + (descriptor >> FREQUENCY_SHIFT)
+        })
     }
     #[inline(always)]
     fn entry(&self, context: u32) -> u32 {
@@ -510,29 +469,15 @@ impl DecoderModel {
         }
         let state = decoder.state;
         let slot = state & (FREQUENCY_TOTAL - 1);
-        let (symbol, mut state) = if entry & ENTRY_LOOKUP == 0 {
-            let width = 16 * self.chunks;
-            // in range: `read_model` points every search entry at 2*width + 1 pool entries
-            let table = &self.pool[entry as usize..=entry as usize + 2 * width];
-            let index = count_le(&table[1..], self.chunks, slot);
-            let low = u32::from(table[index]);
-            let high = u32::from(table[index + 1]);
-            (
-                u32::from(table[width + 1 + index]),
-                (high - low) * (state >> SCALE_BITS) + (slot - low),
-            )
-        } else {
-            let slot_entry = self.lookup_tables[(entry & !ENTRY_LOOKUP) as usize + slot as usize];
-            (
-                slot_entry & 0xff,
-                (((slot_entry >> 8) & 0xfff) + 1) * (state >> SCALE_BITS) + (slot_entry >> 20),
-            )
-        };
+        let descriptor = self.descriptor(entry as usize, slot)?;
+        let first_slot = (descriptor >> FIRST_SLOT_SHIFT) & FIRST_SLOT_MASK;
+        let frequency = descriptor >> FREQUENCY_SHIFT;
+        let mut state = frequency * (state >> SCALE_BITS) + (slot - first_slot);
         if state < LOWER_BOUND {
             state = (state << 16) | u32::from(decoder.word());
         }
         decoder.state = state;
-        Some(symbol)
+        Some(descriptor & 0xff)
     }
 }
 
@@ -994,20 +939,6 @@ mod tests {
     }
 
     #[test]
-    fn count_le_counts_entries_up_to_slot() {
-        let table: Vec<u16> = (0..64u16).map(|entry| entry * 70).collect();
-        for chunks in 1..=4 {
-            for slot in [0, 1, 69, 70, 71, 2000, 4095] {
-                let expected = table[..16 * chunks]
-                    .iter()
-                    .filter(|&&entry| u32::from(entry) <= slot)
-                    .count();
-                assert_eq!(count_le(&table, chunks, slot), expected, "{chunks} {slot}");
-            }
-        }
-    }
-
-    #[test]
     fn byte_round_trip_and_limits() -> anyhow::Result<()> {
         // three contexts with different distributions: own tables
         let contexts: Vec<u16> = (0..5000u16).map(|index| index % 3).collect();
@@ -1066,38 +997,81 @@ mod tests {
     }
 
     #[test]
-    fn hot_tables_take_a_lookup_table_within_the_reservation() -> anyhow::Result<()> {
+    fn tables_take_the_memory_reserved() -> anyhow::Result<()> {
         let no_own_contexts = 0u32.to_le_bytes();
         let mut quantized = [0u8; NUMERIC_ALPHABET_SIZE];
         quantized[3] = 1;
-        quantized[4] = 1;
-        let cold = [&no_own_contexts[..], &quantized].concat();
-        let model = read_model(&cold, NUMERIC_ALPHABET_SIZE, &TableMemory::new(u64::MAX))?;
-        assert_eq!(
-            (model.pool.len(), model.lookup_tables.len()),
-            (2 * 16 + 1, 0)
-        );
+        let single = [&no_own_contexts[..], &quantized].concat();
+        let model = read_model(&single, NUMERIC_ALPHABET_SIZE, &TableMemory::new(0))?;
+        assert_eq!((model.fallback, model.pool.len()), (ENTRY_SINGLE | 3, 0));
 
-        quantized[3] = MAX_QUANTIZED as u8;
-        let hot = [&no_own_contexts[..], &quantized].concat();
-        let model = read_model(&hot, NUMERIC_ALPHABET_SIZE, &TableMemory::new(u64::MAX))?;
+        quantized[4] = MAX_QUANTIZED as u8;
+        let several = [&no_own_contexts[..], &quantized].concat();
+        let model = read_model(&several, NUMERIC_ALPHABET_SIZE, &TableMemory::new(u64::MAX))?;
+        assert_eq!(model.pool.len(), RANGE_COUNT + 2);
+        let reserved = (model.pool.len() * 4 + model.map.len() * 4) as u64;
+        assert!(read_model(&several, NUMERIC_ALPHABET_SIZE, &TableMemory::new(reserved)).is_ok());
         assert_eq!(
-            (model.pool.len(), model.lookup_tables.len()),
-            (0, FREQUENCY_TOTAL as usize)
-        );
-        let reserved =
-            (model.pool.len() * 2 + model.lookup_tables.len() * 4 + model.map.len() * 4) as u64;
-        assert!(read_model(&hot, NUMERIC_ALPHABET_SIZE, &TableMemory::new(reserved)).is_ok());
-        assert_eq!(
-            read_model(&hot, NUMERIC_ALPHABET_SIZE, &TableMemory::new(reserved - 1)).err(),
+            read_model(
+                &several,
+                NUMERIC_ALPHABET_SIZE,
+                &TableMemory::new(reserved - 1)
+            )
+            .err(),
             Some(Error::MemoryLimit("models"))
         );
         Ok(())
     }
 
+    /// Every slot of a decoder table gives the symbol, first slot and frequency that the
+    /// encoder's table has, also where ranges are shared and at the widest table.
+    #[test]
+    fn decoder_tables_match_the_encoder_tables() -> anyhow::Result<()> {
+        let mut state = 1u32;
+        let mut next = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % below
+        };
+        for alphabet_size in [NUMERIC_ALPHABET_SIZE, STRUCTURAL_ALPHABET_SIZE] {
+            for round in 0..200 {
+                // from two symbols to all of them, from equal counts to one that dominates
+                let present_percent = [3, 20, 60, 100][round % 4];
+                let mut quantized: Vec<u8> = (0..alphabet_size)
+                    .map(|_| {
+                        let is_present = next(100) < present_percent;
+                        if is_present {
+                            1 + next(1 + round as u32 % 65) as u8
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
+                quantized[0] = 1;
+                quantized[alphabet_size - 1] = MAX_QUANTIZED as u8;
+                let raw_model = [&0u32.to_le_bytes()[..], &quantized].concat();
+                let model = read_model(&raw_model, alphabet_size, &TableMemory::new(u64::MAX))?;
+                let table = Table::from_quantized(
+                    quantized.iter().map(|&count| u32::from(count)).collect(),
+                );
+                let mut symbol = 0;
+                for slot in 0..FREQUENCY_TOTAL {
+                    while table.cumulative[symbol + 1] <= slot {
+                        symbol += 1;
+                    }
+                    let expected = symbol as u32
+                        | table.cumulative[symbol] << FIRST_SLOT_SHIFT
+                        | table.frequencies[symbol] << FREQUENCY_SHIFT;
+                    let descriptor = model.descriptor(model.fallback as usize, slot);
+                    assert_eq!(descriptor, Some(expected), "{alphabet_size} {round} {slot}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Context 0 always codes one value: the only symbol of its table needs no table.
     #[test]
-    fn hot_narrow_and_single_symbol_tables_round_trip() -> anyhow::Result<()> {
+    fn single_symbol_and_narrow_tables_round_trip() -> anyhow::Result<()> {
         let values: Vec<(u32, i32)> = (0..40_000i32)
             .map(|index| ((index % 2).cast_unsigned(), (index % 2) * (index % 3 - 1)))
             .collect();
@@ -1108,7 +1082,6 @@ mod tests {
         let stream = writer.finish();
         let (file_model, model) = models(&stream.symbols, &stream.contexts, NUMERIC_ALPHABET_SIZE)?;
         assert_eq!(model.entry(0), ENTRY_SINGLE);
-        assert_eq!(model.lookup_tables.len(), FREQUENCY_TOTAL as usize);
         let body = encode_stream(&stream, &file_model).context("every symbol has a code")?;
         let mut decoder = StreamDecoder::new(&body, &model)?;
         for &(context, value) in &values {
