@@ -6,7 +6,7 @@ the demo's gzip, decodes back to the exact original bytes (checked by
 SHA-256), can be read sequentially from a pipe or seeked by demo time, and
 carries the demo's metadata (identity hash, server info, roster, a census
 of its contents, wall-clock time) so catalogues can read it without
-decoding.
+decoding. Files can also carry attachments stored beside the demo.
 
 It comes as a command-line tool, a Rust library, a C library (static or
 shared, for engines such as ezQuake and FTE) and builds for WebAssembly.
@@ -19,7 +19,9 @@ in Go, written from the specification as a conformance check, and
 may still change before 1.0: files written by a release candidate are not
 guaranteed to be readable by 1.0, so keep the original `.mvd` files for
 now. Later additions after 1.0 will use the forward-compatible extension
-points of FORMAT.md. A Go library is planned.
+points of FORMAT.md. A Go library is planned. Media attachments (voice,
+commentary, transcripts) are
+[proposed for version 2, open for discussion](proposals/media-attachments.md).
 
 How it works: the demo is walked command by command (`svc_*` layouts from
 mvdsv and ezQuake). Every field goes to its own stream; numeric fields
@@ -70,42 +72,40 @@ allocator would cost them 15-40 %.
 ## Quickstart
 
 ```
-mvdz compress game.mvd.gz                    # -> game.mvdz (normal level, 256 KiB segments)
+mvdz compress game.mvd.gz                    # -> game.mvdz (normal level, one segment)
 mvdz compress *.mvd.gz                       # every file, several at once
-mvdz compress -s 0 game.mvd                  # one segment: smallest, cannot seek
-mvdz compress --fast -s 1M game.mvd          # faster both ways, larger segments
+mvdz compress --fast -s 1M game.mvd          # faster both ways, seekable segments
 mvdz decompress game.mvdz                    # -> game.mvd (--gzip: game.mvd.gz)
 mvdz info game.mvdz | jq .sha256             # metadata, without decoding
 ```
 
-### Segments: 256 KiB by default, or `-s 0`
+### Segments: one, or `-s 1M`
 
 A file holds the demo in one or more independently decodable segments.
 
-* **256 KiB segments** (the default of `mvdz compress`, `Config::default()`
-  and the streaming writer): about 3 to 5 % larger than one segment at the
-  normal level and about 5 % at the fast level, whose one-thread decoding
-  also drops from about 48 to 36 MB/s ([BENCHMARKS.md](BENCHMARKS.md)); at the normal level the
-  segments of a one-shot file share one set of rANS models, stored once in
-  the file. A reader can seek by demo time to the start of any segment,
-  delivers the first bytes after one segment has decoded, and whole-buffer
-  decoding runs segments in parallel.
-* **`-s 0`, one segment**: the smallest file. It cannot seek, a reader gets
-  no demo bytes until the whole demo has been decoded, and it decodes on
-  one thread. Right for archives that are decompressed whole. In the C
-  call `mvdz_compress` a segment size of 0 means this.
+* **One segment** (the default of `mvdz compress` and of the one-shot
+  library and C calls): the smallest file. It cannot seek, and a reader
+  gets no demo bytes until the whole demo has been decoded. Right for
+  archives and downloads that are decompressed whole.
+* **`-s 1M`** (about 1 MiB of raw demo per segment): about 1 % larger at
+  the normal level, 2 % at the fast level ([BENCHMARKS.md](BENCHMARKS.md));
+  at the normal level the segments share one set of rANS models, stored
+  once in the file. A reader can seek by demo time to the start of any
+  segment, delivers the first bytes after one segment has decoded, and
+  can decode segments in parallel. Use it for files that will be played,
+  streamed or seeked into.
 
 The streaming writer (Rust `Writer`, C `mvdz_writer_*`), which records a
 demo as it grows, always cuts segments, because it writes each one as it
-fills; for it, 0 means the default. A recorded file keeps a model in every
-segment (it cannot know the whole demo's models before its first segment),
-so at the normal level it is about 7 to 10 % larger than `mvdz compress`
-of the finished demo.
+fills: its default is 1 MiB. So the two defaults differ on purpose, each
+the best choice for its use: one-shot compression of a finished demo
+optimises size, a recording must cut. Pass a segment size explicitly to
+either to get the other behaviour. A recorded file keeps a model in every
+segment (it cannot know the whole demo's models before its first
+segment), so at the normal level it is about 3 to 5 % larger than
+`mvdz compress -s 1M` of the finished demo.
 
 ## Ratios and speeds
-
-These figures are for one segment per demo (`-s 0`); the section above gives
-the cost of the default segments.
 
 Sizes: on a 72 GB archive of gzip-compressed demos (about 112 GB raw),
 measured on an independent stratified sample of 585 demos, with 95 %
@@ -150,8 +150,13 @@ mvdz compress   [--fast] [-s size] [-j threads] [--ext key=value]... [--allow-no
                 [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
 mvdz decompress [-j threads] [--max-memory size] [--trusted] [--gzip | --no-gzip]
                 [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
-mvdz info       file.mvdz...                 metadata and index as JSON
+mvdz info       file.mvdz...                 metadata, index, attachments as JSON
 mvdz census     [--tsv] files-or-dirs...     census of .mvdz / .mvd / .mvd.gz files
+mvdz attach add file.mvdz name path [--mime type] [--meta key=value]...
+mvdz attach ls  file.mvdz [name-prefix]
+mvdz attach extract file.mvdz name out
+mvdz attach rm  file.mvdz name...
+mvdz attach export in.mvdz out.mvdz [--keep name]... [--keep-prefix p]... [--drop name]... [--drop-prefix p]...
 mvdz bench      [--levels normal,fast] [-s size] [-r reps] [-j threads] [--trusted] files...
 ```
 
@@ -165,20 +170,29 @@ go on, and the exit status is 1 if any failed. Two names where the second
 is an output (for `compress` a `*.mvdz` or `-`, for `decompress` anything
 but `*.mvdz`) are an input and its output, and `-o` names the output of a
 single input. `-` is standard input or output (`mvdz decompress game.mvdz
-- | ...`). Sizes take K, M, G suffixes (binary). `-s` sets the size of the
-independently decodable segments, which give seek points and parallel
-decoding at a small cost in size. The default is 256 KiB, and `-s 0` keeps
-the whole demo in one segment (a file holds at most 65536 segments, so the
-default covers demos up to about 16 GiB). Compression decodes its own output and compares before writing
+- | ...`). Sizes take K, M, G suffixes (binary). `-s 1M` cuts the demo into
+independently decodable segments: seek points and parallel decoding, at a
+small cost in size; the default is one segment (a file holds at most 65536
+segments). Compression decodes its own output and compares before writing
 anything. `--trusted` skips the SHA-256 identity check (see above); use it
-only for files whose identity you verified before. `info` prints the JSON
-described in FORMAT.md §3.2.
+only for files whose identity you verified before. `attach add` stores the
+file as given; `--mime` defaults to `application/octet-stream`; `--meta`
+adds a key/value, whose key needs a prefix (`x-...` or `vendor.`):
+unprefixed keys are reserved for future versions (FORMAT.md §10.1).
+`attach export` writes a copy that keeps the attachments matching a
+`--keep` name or `--keep-prefix` (all, if none is given) and no `--drop`
+name or `--drop-prefix`, e.g. a demo download without large recordings;
+the source is not changed, and the output's bundle hash goes to standard
+error. `info` prints the JSON described in FORMAT.md §3.2, including
+`bundle_sha256` (§10.2).
 
 ```
 mvdz compress game.mvd
 mvdz compress --fast -s 1M -o game.fast.mvdz game.mvd
 mvdz decompress --gzip demos/*.mvdz
 mvdz info game.mvdz | jq .map
+mvdz attach add game.mvdz analysis/result.json result.json --mime application/json --meta x-tool=mvda
+mvdz attach export game.mvdz - --drop-prefix rec/ > download.mvdz
 ```
 
 **gzip.** `compress` takes a raw `.mvd` or a gzip-compressed one
@@ -206,15 +220,24 @@ closes early (`mvdz census demos/ | head`), the tool stops quietly.
 ## Hashes and trust
 
 * **Identity**: the SHA-256 of the original `.mvd` (the hub's
-  `demo_sha256`), stored in the metadata. The same for every level and
-  segment size. Reading the metadata does not
+  `demo_sha256`), stored in the metadata. The same for every level,
+  segment size and set of attachments. Reading the metadata does not
   verify it; a full decode does (by default).
 * **Integrity**: CRC-32C per segment and over the whole demo, always
   checked, also when seeking. `--trusted` decodes with these alone.
+* **Bundle**: `bundle_sha256`, a SHA-256 over the identity and the
+  attachments' names, MIME types, SHA-256s and keys; the same however the
+  file was compressed. A download ETag, and what a signature would sign.
 
 Files from elsewhere are untrusted input: decoders bound memory and work
-(`Limits`, `max_memory`), and demos can carry console commands
-(`svc_stufftext`) that players must filter. FORMAT.md §13 covers this.
+(`Limits`, `max_memory`), demos can carry console commands
+(`svc_stufftext`) that players must filter, and attachments are untrusted
+content of any type, not access-controlled: anyone holding a file can read
+all of them. FORMAT.md §14 covers this.
+
+**Media attachments** (voice, commentary, transcripts, their timing and a
+privacy convention) are not part of version 1: they are
+[proposed for version 2, open for discussion](proposals/media-attachments.md).
 
 ## Rust
 
@@ -222,7 +245,7 @@ Not on crates.io yet: depend on it by git
 (`mvdz = { git = "https://github.com/galfthan/mvdz" }`) or by path.
 
 ```rust
-use mvdz::{Config, Level, Limits, ReadOptions};
+use mvdz::{Attachment, Config, Level, Limits, ReadOptions};
 
 // whole buffers
 let packed = mvdz::compress(&demo, &Config::default())?;                   // normal level
@@ -233,27 +256,35 @@ let demo3 = mvdz::decompress_with(&packed, 1, &Limits { memory: 256 << 20, ..Def
 let demo4 = mvdz::decompress_with(&packed, 1, &ReadOptions { trusted: true, ..Default::default() })?;
 
 // sequential decoding from any io::Read; random access from io::Read + io::Seek
-let mut r = mvdz::Reader::open(std::fs::File::open("game.mvdz")?, &ReadOptions::default())?;
+let mut r = mvdz::Reader::open(std::fs::File::open("game.mvdz")?, 2, &ReadOptions::default())?;
 r.seek_time(60_000)?;                     // resume at the segment holding demo time 60 s
 std::io::copy(&mut r, &mut out)?;
-mvdz::decompress_stream(std::io::stdin(), std::io::stdout(), &ReadOptions::default())?;
+mvdz::decompress_stream(std::io::stdin(), std::io::stdout(), 1, &ReadOptions::default())?;
 
 // streaming compression of a demo that is still being recorded
 let mut w = mvdz::Writer::new(file, &Config { segment: 1 << 20, ..Default::default() })?;
 w.write_demo(&chunk)?;                    // segments are written as they fill
 w.finish()?;                              // metadata, index, trailer (or w.abort())
 
-// metadata without decoding (identity not verified)
+// metadata without decoding (identity not verified); attachments
 let info = mvdz::read_metadata(std::fs::File::open("game.mvdz")?)?;
-println!("{}", info.to_json());
+println!("{} {}", info.to_json(), mvdz::api::hex(&info.bundle_hash()));
+for a in mvdz::list_attachments(std::fs::File::open("game.mvdz")?, "analysis/")? { println!("{} {}", a.name, a.size); }
+let result = mvdz::read_attachment(std::fs::File::open("game.mvdz")?, "analysis/result.json")?;
+let a = Attachment { name: "analysis/result.json".into(), mime: "application/json".into(),
+                     kv: vec![("x-tool".into(), "mvda".into())], data: json_bytes };
+mvdz::update_attachments(std::path::Path::new("game.mvdz"), &["old"], &[a])?;
+// a copy without some attachments, e.g. for a download
+let sel = mvdz::Selection { drop_prefix: vec!["rec/".into()], ..Default::default() };
+let etag = mvdz::export_attachments(std::fs::File::open("game.mvdz")?, std::fs::File::create("dl.mvdz")?, |e| sel.matches(e))?;
 ```
 
 `ReadOptions` (for decoding) holds `limits` and `trusted`; `Limits` has
 `memory` (bytes, default 1 GiB on 64-bit) and `work_per_byte`, and is all
-that metadata reading takes. Errors (`mvdz::Error`) are `Format` (not MVDZ or an
+that metadata and attachment reading take. Errors (`mvdz::Error`) are `Format` (not MVDZ or an
 unsupported version), `Corrupt` (any rule of FORMAT.md), `Limit` (the
 budget), `Invalid` (a bad argument, a configuration a reader would
-refuse), `Io` and `Internal`. Decoders never panic on corrupt
+refuse), `NotFound`, `Io` and `Internal`. Decoders never panic on corrupt
 input; they return an error. Every size a file declares is bounded by the
 bytes actually present (FORMAT.md §9), and `Limits` caps the memory one
 decode may use.
@@ -274,15 +305,15 @@ link-arg=-Wl,-soname,libmvdz.so.1"`).
 
 /* decode through the engine's VFS callbacks, seek by time */
 int err;
-mvdz_reader *r = mvdz_open_callbacks(vfs_read, vfs_seek, file, 0, 0, &err);
+mvdz_reader *r = mvdz_open_callbacks(vfs_read, vfs_seek, file, 2, 0, 0, &err);
 if (!r) { printf("%s\n", mvdz_strerror(err)); return; }
 mvdz_seek_time(r, 60000, NULL, NULL);
 long long n;
 while ((n = mvdz_read(r, buf, sizeof buf)) > 0) feed_demo(buf, n);
 mvdz_close(r);
 
-/* record straight to .mvdz; segment 0 = 256 KiB for the writer */
-mvdz_writer *w = mvdz_writer_open(vfs_write, out, MVDZ_LEVEL_NORMAL, 0, &err);
+/* record straight to .mvdz; segment 0 = 1 MiB for the writer */
+mvdz_writer *w = mvdz_writer_open(vfs_write, out, MVDZ_LEVEL_NORMAL, 0, 1, &err);
 mvdz_writer_set_ext(w, "source", "myserver", 8);  /* optional metadata */
 mvdz_writer_write(w, data, len);          /* as the demo is recorded */
 mvdz_writer_finish(w);                     /* or mvdz_writer_abort(w) */
@@ -296,6 +327,9 @@ normally (no `longjmp`) and must not call back into their own handle.
 fills, about 0.15 s per MiB at the normal level (0.08 s at the fast
 level): a server should feed the writer from a recording thread, not
 from its frame loop.
+Attachments are listed in the JSON of `mvdz_info_json`, read with
+`mvdz_attachment_read` (which needs both read and seek callbacks), and
+filtered into a copy with `mvdz_attachments_export`.
 `examples/c/example.c` shows every call; the test `tests/c_api.rs`
 compiles and runs it.
 
@@ -314,7 +348,7 @@ reads them. The format's resource rules bound memory by the input, and
 hostile files through every reader including the C interface, and through
 the Go conformance decoder when Go is installed), round trips at both
 levels, segmented and streamed, corrupt-input and hostile-file tests,
-metadata tests, and the regressions of the pre-release
+metadata and attachment tests, and the regressions of the pre-release
 reviews. `cargo test --features pure-zstd` runs them with the pure-Rust
 zstd decoder. Everything runs on synthetic demos; tests that can also use
 real demos read them from the directory in `MVDZ_TEST_DATA` (subdirectory
@@ -322,7 +356,7 @@ real demos read them from the directory in `MVDZ_TEST_DATA` (subdirectory
 `poc/` with hostile model headers) and say so when it is unset.
 `MVDZ_WRITE_VECTORS=1` regenerates the vectors (it needs the sample
 demos they were made from). Fuzz targets are in `fuzz/` (`cargo +nightly
-fuzz run decode`; also `stream_reader`, `read_metadata`,
+fuzz run decode`; also `stream_reader`, `read_metadata`, `attachments`,
 `stream_writer`, `capi`, `compress_rt` and the structure-aware `gen_rt`).
 The feature `scalar` forces the portable code paths (as on wasm).
 
@@ -335,7 +369,7 @@ than zstd -19 and 2.2 times smaller than xz ([BENCHMARKS.md](BENCHMARKS.md)).
 A general-purpose compressor sees bytes; mvdz parses the demo, puts each
 field in its own stream and codes positions and angles as residuals
 against predictions. The container also gives seeking by demo time,
-metadata without decoding and the demo's identity hash.
+metadata without decoding, the demo's identity hash and attachments.
 
 **What is the licence?** MIT ([LICENSE](LICENSE)), and every dependency is
 permissive (MIT, Apache-2.0 or BSD). MIT code can be linked into GPL
@@ -348,7 +382,8 @@ files. After 1.0, later additions will use the forward-compatible
 extension points of FORMAT.md (new sections, metadata tags and keys).
 
 **Where do I give feedback?** Open an issue on GitHub
-(<https://github.com/galfthan/mvdz/issues>), for the release and the format
+(<https://github.com/galfthan/mvdz/issues>), for the release, the format
+and the [media attachments proposal](proposals/media-attachments.md)
 alike.
 
 ## Contributing
