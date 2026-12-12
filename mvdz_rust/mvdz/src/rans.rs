@@ -269,10 +269,11 @@ fn raw_model_len(own_count: usize, alphabet_size: usize) -> Option<usize> {
         .then_some(OWN_COUNT_SIZE + 2 * own_count + (own_count + 1) * alphabet_size)
 }
 
-// Context-map entry: a `pool` offset (search table), or with a flag a lookup table offset
-// or empty.
+// Context-map entry: a `pool` offset (search table), or with a flag a lookup table offset,
+// the only symbol of its table, or empty.
 const ENTRY_EMPTY: u32 = 1 << 31;
 const ENTRY_LOOKUP: u32 = 1 << 30;
+const ENTRY_SINGLE: u32 = 1 << 29;
 
 /// A search table in `pool` is `[0, c1, .., cn = FREQUENCY_TOTAL, pad..]` (16*chunks + 1
 /// entries), then its 16*chunks symbols: one or two cache lines.
@@ -387,15 +388,17 @@ fn read_model(
     let hot_min_use = uses
         .get(HOT_LOOKUP_MAX)
         .map_or(LOOKUP_MIN_USE, |&next_use| LOOKUP_MIN_USE.max(next_use + 1));
+    let is_single = |quantized: &[u8]| present_count(quantized) == 1;
     let is_lookup = |quantized: &[u8]| {
-        present_count(quantized) > SEARCH_MAX || estimated_use(quantized) >= hot_min_use
+        !is_single(quantized)
+            && (present_count(quantized) > SEARCH_MAX || estimated_use(quantized) >= hot_min_use)
     };
     // one chunk count for every search table: a fixed trip count avoids mispredicted exits
     let chunks = quantized_tables
         .chunks(alphabet_size)
         .filter(|quantized| !is_lookup(quantized))
         .map(present_count)
-        .filter(|&count| count > 0)
+        .filter(|&count| count > 1)
         .max()
         .unwrap_or(1)
         .div_ceil(16);
@@ -403,7 +406,7 @@ fn read_model(
     for quantized in quantized_tables.chunks(alphabet_size) {
         if is_lookup(quantized) {
             lookup_len += FREQUENCY_TOTAL as usize;
-        } else if present_count(quantized) > 0 {
+        } else if present_count(quantized) > 1 {
             pool_len += 2 * 16 * chunks + 1;
         }
     }
@@ -425,6 +428,8 @@ fn read_model(
             .collect();
         let entry = if present_symbols.is_empty() {
             ENTRY_EMPTY
+        } else if let [symbol] = present_symbols[..] {
+            ENTRY_SINGLE | symbol as u32
         } else if is_lookup(quantized) {
             model.push_lookup_table(&table, &present_symbols)
         } else {
@@ -432,7 +437,7 @@ fn read_model(
         };
         entries.push(entry);
     }
-    let entry_max = ENTRY_LOOKUP as usize;
+    let entry_max = ENTRY_SINGLE as usize;
     if model.pool.len() >= entry_max || model.lookup_tables.len() >= entry_max {
         return Err(Error::Corrupt("model size"));
     }
@@ -469,7 +474,7 @@ impl DecoderModel {
         offset
     }
     /// `ENTRY_LOOKUP` and the table's offset in `lookup_tables`. A slot: the symbol, its
-    /// frequency less one (a lone symbol's 4096 needs the 13th bit), its offset into it.
+    /// frequency less one, its offset into it.
     fn push_lookup_table(&mut self, table: &Table, present_symbols: &[usize]) -> u32 {
         let offset = self.lookup_tables.len();
         self.lookup_tables
@@ -498,6 +503,10 @@ impl DecoderModel {
     fn decode(&self, decoder: &mut RansDecoder, entry: u32) -> Option<u32> {
         if entry == ENTRY_EMPTY {
             return None;
+        }
+        // FORMAT.md 6.4: the only symbol of a table leaves the state as it is
+        if entry & ENTRY_SINGLE != 0 {
+            return Some(entry & 0xff);
         }
         let state = decoder.state;
         let slot = state & (FREQUENCY_TOTAL - 1);
@@ -1086,9 +1095,9 @@ mod tests {
         Ok(())
     }
 
-    /// Context 0 always codes one value: a lone symbol of frequency 4096 in a hot table.
+    /// Context 0 always codes one value: the only symbol of its table needs no table.
     #[test]
-    fn hot_narrow_and_lone_symbol_tables_round_trip() -> anyhow::Result<()> {
+    fn hot_narrow_and_single_symbol_tables_round_trip() -> anyhow::Result<()> {
         let values: Vec<(u32, i32)> = (0..40_000i32)
             .map(|index| ((index % 2).cast_unsigned(), (index % 2) * (index % 3 - 1)))
             .collect();
@@ -1098,7 +1107,8 @@ mod tests {
         }
         let stream = writer.finish();
         let (file_model, model) = models(&stream.symbols, &stream.contexts, NUMERIC_ALPHABET_SIZE)?;
-        assert_eq!(model.lookup_tables.len(), 2 * FREQUENCY_TOTAL as usize);
+        assert_eq!(model.entry(0), ENTRY_SINGLE);
+        assert_eq!(model.lookup_tables.len(), FREQUENCY_TOTAL as usize);
         let body = encode_stream(&stream, &file_model).context("every symbol has a code")?;
         let mut decoder = StreamDecoder::new(&body, &model)?;
         for &(context, value) in &values {
