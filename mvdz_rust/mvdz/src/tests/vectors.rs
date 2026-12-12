@@ -1150,18 +1150,18 @@ fn frames_are_walked_again_after_a_truncated_match() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// None without the sample demos.
+/// None without the sample8 demos.
 fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
-    let sources = || {
-        let duel = duel()?;
-        let fte = sample("03fc8ec2603c3862cbc64fd746adf4a662921951fbb189c666f6cc84d85c1673")?;
-        Some((duel, fte))
-    };
-    let Some((duel, fte)) = sources() else {
+    let Some(duel) = duel() else {
         return Ok(None);
     };
+    // sample8 lacks the stratified demo: its first bytes are then those the committed
+    // vector decodes to, which `vectors_decode` checks against the manifest
+    let fte = match sample("03fc8ec2603c3862cbc64fd746adf4a662921951fbb189c666f6cc84d85c1673") {
+        Some(demo) => demo[..300_000].to_vec(),
+        None => crate::decode(&std::fs::read(dir().join("float-fte.normal.mvdz"))?, 1)?,
+    };
     let mvd1 = mvd1_float_demo();
-    let fte = fte[..300_000].to_vec();
     let mut vectors: Vec<Vector> = Vec::new();
     let mut add = |name: &str, file: Vec<u8>, demo: &[u8], how: &str| {
         vectors.push((name.to_string(), file, Some(demo.to_vec()), how.to_string()));
