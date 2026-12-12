@@ -1480,7 +1480,8 @@ filtering it applies to demos and servers; tools that display demo content must 
 it.
 
 **Bit rot.** A CRC-32 covers every segment's decoded bytes and a second one the whole
-demo; a full decode also checks the demo's size. Corruption is detected, not repaired:
+demo; a full decode also checks the demo's size. Corruption of the demo's bytes is
+detected (the fields of section 7's "Not checked" are not covered), not repaired:
 there is no redundancy, and the reference refuses the whole file. Each segment decodes on
 its own given the models block, so a decoder that skips a damaged segment can still
 recover the others. Neither CRC detects a file replaced as a whole by another valid file;
