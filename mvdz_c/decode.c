@@ -50,7 +50,7 @@ static mvdz_error decode_file(file_reader reader, mvdz_write write, void *write_
     if (error.kind != MVDZ_OK) {
         return error;
     }
-    decoder_model models[FIRST_BLOB_STREAM] = {{false, NULL, 0, 0, NULL, NULL}};
+    decoder_model models[FIRST_BLOB_STREAM] = {{false, NULL, 0, 0, NULL}};
     error = read_models(reader, memory, models);
     if (error.kind == MVDZ_OK) {
         /* a coded segment with its fields, then the segment it decodes to */

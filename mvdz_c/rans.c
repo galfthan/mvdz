@@ -8,25 +8,35 @@ enum {
     RANS_LOWER_BOUND = 1 << 16
 };
 
-/* An entry of a decoder_model is ENTRY_EMPTY for a table without symbols,
- * ENTRY_LOOKUP with an offset into lookup_tables, or an offset into pool. */
+/* An entry of a decoder_model is the offset of a table in pool, or with
+ * ENTRY_SINGLE the only symbol of its table, or ENTRY_EMPTY for a table
+ * without symbols. */
 static const uint32_t ENTRY_EMPTY = UINT32_C(1) << 31;
-static const uint32_t ENTRY_LOOKUP = UINT32_C(1) << 30;
+static const uint32_t ENTRY_SINGLE = UINT32_C(1) << 30;
+
+enum {
+    /* A table has RANGE_COUNT ranges of RANGE_SIZE slots. */
+    RANGE_COUNT = 128,
+    RANGE_SIZE = FREQUENCY_TOTAL / RANGE_COUNT,
+    /* The descriptor of a symbol: the symbol, its first slot and its frequency,
+     * which is 1 to 4095 in a table of several symbols. */
+    FIRST_SLOT_SHIFT = 8,
+    FREQUENCY_SHIFT = 20,
+    FIRST_SLOT_MASK = FREQUENCY_TOTAL - 1
+};
 
 /* decoder_model is the model of one stream as the decoder reads symbols with
- * it, FORMAT.md 6.4. A symbol's range is packed as the symbol, its frequency
- * less one from bit 8 (a lone symbol's 4096 needs the 13th bit), and from
- * bit 20 the slot the range starts at (pool) or the slot's offset into the
- * range (lookup_tables). */
+ * it, FORMAT.md 6.4. A table in pool is RANGE_COUNT range entries, then a
+ * descriptor for each present symbol in slot order. The entry of a range that
+ * one symbol covers is that symbol's descriptor; of any other range, the index
+ * in the table of the first descriptor with slots in the range (below
+ * 1 << FREQUENCY_SHIFT: no frequency). */
 typedef struct decoder_model {
     bool is_listed;     /* false where the models block has none */
     uint32_t *entry_of; /* by context; contexts past its end use fallback. Owns the tables. */
     uint32_t entry_count;
     uint32_t fallback;
-    /* The search tables: the ranges of a table's symbols, the most frequent first. */
     const uint32_t *pool;
-    /* FREQUENCY_TOTAL slots per table: the range each slot is in. */
-    const uint32_t *lookup_tables;
 } decoder_model;
 
 /* table_memory is the decoder tables of a file's models, against the memory limit. */
@@ -64,10 +74,8 @@ static mvdz_error read_model_header(const uint8_t *raw, uint32_t raw_len, uint32
 static uint32_t raw_model_len(uint32_t own_count, uint32_t alphabet_size);
 static uint32_t present_count(const uint8_t *quantized, uint32_t alphabet_size);
 static mvdz_error reserve(table_memory *memory, uint64_t size);
-static void new_rans_table(const uint8_t *quantized, uint32_t alphabet_size, uint16_t *table);
-static uint32_t write_search_table(const uint16_t *table, uint32_t alphabet_size, uint32_t *ranges);
-static int compare_ranges(const void *a, const void *b);
-static uint32_t write_lookup_table(const uint16_t *table, uint32_t alphabet_size, uint32_t *ranges);
+static uint32_t write_table(const uint8_t *quantized, uint32_t alphabet_size, uint32_t offset,
+                            uint32_t *pool);
 static mvdz_error decode_raw_model(uint8_t *raw, uint32_t raw_len, const uint8_t *coded,
                                    uint32_t coded_len, const decoder_model *meta);
 static uint32_t stream_alphabet_size(uint32_t stream);
@@ -94,7 +102,7 @@ static mvdz_error read_models_block(const uint8_t *body, uint32_t body_len, tabl
         return corrupt("tables");
     }
 
-    decoder_model meta = {false, NULL, 0, 0, NULL, NULL};
+    decoder_model meta = {false, NULL, 0, 0, NULL};
     mvdz_error error =
         new_decoder_model(meta_raw, meta_raw_len, STRUCTURAL_ALPHABET_SIZE, memory, &meta);
     if (error.kind != MVDZ_OK) {
@@ -145,29 +153,33 @@ static bool decode_symbol(stream_decoder *decoder, uint32_t context, uint8_t *sy
     if (entry == ENTRY_EMPTY) {
         return false;
     }
+    /* FORMAT.md 6.4: the only symbol of a table leaves the state as it is */
+    if ((entry & ENTRY_SINGLE) != 0) {
+        *symbol = (uint8_t)entry;
+        return true;
+    }
     uint32_t slot = decoder->state & (FREQUENCY_TOTAL - 1);
-    uint32_t symbol_range;
-    uint32_t offset;
-    if ((entry & ENTRY_LOOKUP) != 0) {
-        symbol_range = model->lookup_tables[(entry & ~ENTRY_LOOKUP) + slot];
-        offset = symbol_range >> 20;
-    } else {
-        /* the ranges of a table cover every slot: the search ends within it;
-         * a slot below the range wraps to an offset past it */
-        for (uint32_t position = entry;; position++) {
-            symbol_range = model->pool[position];
-            offset = slot - (symbol_range >> 20);
-            if (offset <= (symbol_range >> 8 & 0xfff)) {
+    const uint32_t *table = model->pool + entry;
+    uint32_t descriptor = table[slot / RANGE_SIZE];
+    if (descriptor >> FREQUENCY_SHIFT == 0) {
+        /* at most RANGE_SIZE symbols share a range, and the last symbol ends at
+         * the last slot: the search ends within the table */
+        for (uint32_t index = descriptor;; index++) {
+            descriptor = table[index];
+            uint32_t first_slot = descriptor >> FIRST_SLOT_SHIFT & FIRST_SLOT_MASK;
+            if (slot < first_slot + (descriptor >> FREQUENCY_SHIFT)) {
                 break;
             }
         }
     }
-    uint32_t state = ((symbol_range >> 8 & 0xfff) + 1) * (decoder->state >> SCALE_BITS) + offset;
+    uint32_t first_slot = descriptor >> FIRST_SLOT_SHIFT & FIRST_SLOT_MASK;
+    uint32_t state =
+        (descriptor >> FREQUENCY_SHIFT) * (decoder->state >> SCALE_BITS) + slot - first_slot;
     if (state < RANS_LOWER_BOUND) {
         state = state << 16 | read_word(decoder);
     }
     decoder->state = state;
-    *symbol = (uint8_t)symbol_range;
+    *symbol = (uint8_t)descriptor;
     return true;
 }
 
@@ -247,13 +259,8 @@ static mvdz_error read_listed_models(byte_cursor *fields, const decoder_model *m
     return ok();
 }
 
-/* new_decoder_model reads a raw model. A wide table decodes with a slot lookup
- * table: a search of it could take as many steps as it has symbols. */
 static mvdz_error new_decoder_model(const uint8_t *raw, uint32_t raw_len, uint32_t alphabet_size,
                                     table_memory *memory, decoder_model *model) {
-    /* Rust also gives a model's 16 most used tables a lookup table; measured here,
-     * that took 8 % more cycles than the search that starts at the most frequent symbol. */
-    enum { SEARCH_MAX = 64 };
     uint32_t own_count;
     const uint8_t *quantized_tables;
     mvdz_error error =
@@ -267,49 +274,35 @@ static mvdz_error new_decoder_model(const uint8_t *raw, uint32_t raw_len, uint32
     /* present (frequency >= 1) exactly when the quantized count is non-zero
      * (normalize): the layout is known before any table is built */
     uint32_t pool_count = 0;
-    uint32_t lookup_count = 0;
     for (uint32_t index = 0; index < table_count; index++) {
         uint32_t present = present_count(quantized_tables + index * alphabet_size, alphabet_size);
-        if (present > SEARCH_MAX) {
-            lookup_count += FREQUENCY_TOTAL;
-        } else {
-            pool_count += present;
+        if (present > 1) {
+            pool_count += RANGE_COUNT + present;
         }
     }
     uint32_t entry_count = 0;
     if (own_count > 0) {
         entry_count = (uint32_t)le_uint16(own_contexts + 2 * (own_count - 1)) + 1;
     }
-    uint64_t range_count = (uint64_t)entry_count + pool_count + lookup_count;
-    error = reserve(memory, sizeof(uint32_t) * range_count);
+    uint64_t allocated_count = (uint64_t)entry_count + pool_count;
+    error = reserve(memory, sizeof(uint32_t) * allocated_count);
     if (error.kind != MVDZ_OK) {
         return error;
     }
-    uint32_t *entry_of = allocate(sizeof(uint32_t) * (size_t)range_count);
+    uint32_t *entry_of = allocate(sizeof(uint32_t) * (size_t)allocated_count);
     if (entry_of == NULL) {
         return out_of_memory();
     }
     uint32_t *pool = entry_of + entry_count;
-    uint32_t *lookup_tables = pool + pool_count;
 
-    /* at most MAX_OWN_COUNT + 1 tables: every offset is below ENTRY_LOOKUP */
+    /* at most MAX_OWN_COUNT + 1 tables: every offset is below ENTRY_SINGLE */
     uint32_t pool_position = 0;
-    uint32_t lookup_position = 0;
     for (uint32_t index = 0; index < table_count; index++) {
         const uint8_t *quantized = quantized_tables + index * alphabet_size;
-        uint16_t table[STRUCTURAL_ALPHABET_SIZE + 1];
-        new_rans_table(quantized, alphabet_size, table);
         uint32_t present = present_count(quantized, alphabet_size);
-        uint32_t entry;
-        if (present == 0) {
-            entry = ENTRY_EMPTY;
-        } else if (present > SEARCH_MAX) {
-            entry = ENTRY_LOOKUP | lookup_position;
-            lookup_position +=
-                write_lookup_table(table, alphabet_size, lookup_tables + lookup_position);
-        } else {
-            entry = pool_position;
-            pool_position += write_search_table(table, alphabet_size, pool + pool_position);
+        uint32_t entry = write_table(quantized, alphabet_size, pool_position, pool);
+        if (present > 1) {
+            pool_position += RANGE_COUNT + present;
         }
         bool is_fallback = index == 0;
         if (is_fallback) {
@@ -325,7 +318,6 @@ static mvdz_error new_decoder_model(const uint8_t *raw, uint32_t raw_len, uint32
     model->entry_of = entry_of;
     model->entry_count = entry_count;
     model->pool = pool;
-    model->lookup_tables = lookup_tables;
     return ok();
 }
 
@@ -385,62 +377,47 @@ static mvdz_error reserve(table_memory *memory, uint64_t size) {
     return ok();
 }
 
-/* table is by symbol: a symbol owns the slots table[symbol] to
- * table[symbol + 1], FORMAT.md 6.3. */
-static void new_rans_table(const uint8_t *quantized, uint32_t alphabet_size, uint16_t *table) {
+/* write_table gives the entry of a table. A table of several symbols is written
+ * to pool at offset. */
+static uint32_t write_table(const uint8_t *quantized, uint32_t alphabet_size, uint32_t offset,
+                            uint32_t *pool) {
+    /* the present symbols alone: the others add nothing to normalize */
+    uint32_t present_symbols[STRUCTURAL_ALPHABET_SIZE];
     uint64_t weights[STRUCTURAL_ALPHABET_SIZE];
+    uint32_t present = 0;
     for (uint32_t symbol = 0; symbol < alphabet_size; symbol++) {
-        weights[symbol] = quantized_weight(quantized[symbol]);
+        if (quantized[symbol] > 0) {
+            present_symbols[present] = symbol;
+            weights[present] = quantized_weight(quantized[symbol]);
+            present++;
+        }
+    }
+    if (present == 0) {
+        return ENTRY_EMPTY;
+    }
+    if (present == 1) {
+        return ENTRY_SINGLE | present_symbols[0];
     }
     int32_t frequencies[STRUCTURAL_ALPHABET_SIZE];
-    normalize(weights, alphabet_size, FREQUENCY_TOTAL, frequencies);
-    table[0] = 0;
-    for (uint32_t symbol = 0; symbol < alphabet_size; symbol++) {
-        table[symbol + 1] = (uint16_t)(table[symbol] + frequencies[symbol]);
-    }
-}
-
-/* write_search_table returns the count of ranges written: one per present symbol. */
-static uint32_t write_search_table(const uint16_t *table, uint32_t alphabet_size,
-                                   uint32_t *ranges) {
-    uint32_t count = 0;
-    for (uint32_t symbol = 0; symbol < alphabet_size; symbol++) {
-        uint32_t start = table[symbol];
-        uint32_t end = table[symbol + 1];
-        if (end > start) {
-            ranges[count] = symbol | (end - start - 1) << 8 | start << 20;
-            count++;
+    normalize(weights, present, FREQUENCY_TOTAL, frequencies);
+    uint32_t *table = pool + offset;
+    uint32_t first_slot = 0;
+    for (uint32_t index = 0; index < present; index++) {
+        uint32_t frequency = (uint32_t)frequencies[index];
+        uint32_t end_slot = first_slot + frequency;
+        uint32_t descriptor =
+            present_symbols[index] | first_slot << FIRST_SLOT_SHIFT | frequency << FREQUENCY_SHIFT;
+        uint32_t descriptor_index = RANGE_COUNT + index;
+        table[descriptor_index] = descriptor;
+        /* every range belongs to the symbol its first slot is in */
+        uint32_t first_range = (first_slot + RANGE_SIZE - 1) / RANGE_SIZE;
+        for (uint32_t range = first_range; range * RANGE_SIZE < end_slot; range++) {
+            bool is_covered = (range + 1) * RANGE_SIZE <= end_slot;
+            table[range] = is_covered ? descriptor : descriptor_index;
         }
+        first_slot = end_slot;
     }
-    qsort(ranges, count, sizeof ranges[0], compare_ranges);
-    return count;
-}
-
-/* The most frequent first; a total order, as no two ranges are equal. */
-static int compare_ranges(const void *a, const void *b) {
-    uint32_t left = *(const uint32_t *)a;
-    uint32_t right = *(const uint32_t *)b;
-    uint32_t left_frequency = left >> 8 & 0xfff;
-    uint32_t right_frequency = right >> 8 & 0xfff;
-    if (left_frequency != right_frequency) {
-        return left_frequency > right_frequency ? -1 : 1;
-    }
-    return (left > right) - (left < right);
-}
-
-/* write_lookup_table returns the count of ranges written: FREQUENCY_TOTAL. */
-static uint32_t write_lookup_table(const uint16_t *table, uint32_t alphabet_size,
-                                   uint32_t *ranges) {
-    uint32_t count = 0;
-    for (uint32_t symbol = 0; symbol < alphabet_size; symbol++) {
-        uint32_t start = table[symbol];
-        uint32_t end = table[symbol + 1];
-        for (uint32_t slot = start; slot < end; slot++) {
-            ranges[count] = symbol | (end - start - 1) << 8 | (slot - start) << 20;
-            count++;
-        }
-    }
-    return count;
+    return offset;
 }
 
 static mvdz_error decode_raw_model(uint8_t *raw, uint32_t raw_len, const uint8_t *coded,
