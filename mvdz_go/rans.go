@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/bits"
 	"slices"
 	"sync/atomic"
@@ -397,7 +398,10 @@ func (tally *streamTally) add(values []codedValue, isNumeric bool) {
 		if isNumeric {
 			symbol = residualBucket(coded.value)
 		}
-		tally.rows[int(row-1)*tally.alphabetSize+int(symbol)]++
+		// FORMAT.md 8 rule 4: a count stays at its maximum
+		if count := &tally.rows[int(row-1)*tally.alphabetSize+int(symbol)]; *count < math.MaxUint32 {
+			*count++
+		}
 	}
 }
 
@@ -527,7 +531,7 @@ func appendQuantized(table []byte, counts []uint32) []byte {
 
 func addCounts(sum []uint32, counts []uint32) {
 	for symbol, count := range counts {
-		sum[symbol] += count
+		sum[symbol] = uint32(min(uint64(sum[symbol])+uint64(count), math.MaxUint32))
 	}
 }
 
