@@ -758,13 +758,13 @@ fn all_vectors() -> Option<Vec<Vector>> {
         "duel.normal.mvdz",
         one(&duel, c(Level::Normal, 0)),
         &duel,
-        &format!("{src}; compress -s 0"),
+        &format!("{src}; compress"),
     );
     add(
         "duel.fast.mvdz",
         one(&duel, c(Level::Fast, 0)),
         &duel,
-        &format!("{src}; compress --fast -s 0"),
+        &format!("{src}; compress --fast"),
     );
     let ext = vec![("source".to_string(), b"hub".to_vec())];
     add(
