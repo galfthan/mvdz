@@ -8,8 +8,7 @@ import (
 )
 
 // FORMAT.md 6.4: the widest buckets wrap, and 6.5: the mantissa bits end
-// within the last byte. A lone symbol has the frequency 4096 in a search
-// table and in a lookup table.
+// within the last byte. The only symbol of a table needs no table.
 func TestNumericValue(test *testing.T) {
 	cases := []struct {
 		bucket   uint8
@@ -27,30 +26,29 @@ func TestNumericValue(test *testing.T) {
 		{64, []byte{0xff, 0xff, 0xff, 0x7f}, 1},
 	}
 	for _, valueCase := range cases {
-		singleSymbol := make(ransTable, numericAlphabetSize+1)
-		for symbol := int(valueCase.bucket) + 1; symbol < len(singleSymbol); symbol++ {
-			singleSymbol[symbol] = frequencyTotal
-		}
-		var search, lookup decoderModel
-		search.fallback = search.appendSearchTable(singleSymbol)
-		lookup.fallback = lookup.appendLookupTable(singleSymbol)
-		for name, model := range map[string]*decoderModel{"search": &search, "lookup": &lookup} {
-			test.Run(fmt.Sprintf("%s: bucket %d to %d", name, valueCase.bucket, valueCase.expected), func(test *testing.T) {
-				body := append([]byte{4, 0, 0, 0, 1, 0, 0, 0}, valueCase.mantissa...)
-				decoder, err := newStreamDecoder(model, body)
-				if err != nil {
-					test.Fatal(err)
-				}
-				value, isDecoded := decoder.value(0)
-				if !isDecoded || value != valueCase.expected || !decoder.isDone() {
-					test.Errorf("got %d (decoded %v, done %v)", value, isDecoded, decoder.isDone())
-				}
-			})
-		}
+		test.Run(fmt.Sprintf("bucket %d to %d", valueCase.bucket, valueCase.expected), func(test *testing.T) {
+			quantized := make([]byte, numericAlphabetSize)
+			quantized[valueCase.bucket] = 1
+			var model decoderModel
+			model.fallback = model.appendTable(quantized)
+			if model.fallback != entrySingle|uint32(valueCase.bucket) {
+				test.Fatalf("entry %#x", model.fallback)
+			}
+			body := append([]byte{4, 0, 0, 0, 1, 0, 0, 0}, valueCase.mantissa...)
+			decoder, err := newStreamDecoder(&model, body)
+			if err != nil {
+				test.Fatal(err)
+			}
+			value, isDecoded := decoder.value(0)
+			if !isDecoded || value != valueCase.expected || !decoder.isDone() {
+				test.Errorf("got %d (decoded %v, done %v)", value, isDecoded, decoder.isDone())
+			}
+		})
 	}
 }
 
-// A wide table takes a lookup table, within what the model reserves.
+// A table of several symbols takes the memory the model reserves; one of a
+// single symbol takes none.
 func TestDecoderModelTables(test *testing.T) {
 	rawModel := func(presentCount int) []byte {
 		raw := make([]byte, ownCountSize+numericAlphabetSize)
@@ -59,24 +57,23 @@ func TestDecoderModelTables(test *testing.T) {
 		}
 		return raw
 	}
-	unlimited := func() *tableMemory { return &tableMemory{max: math.MaxInt64} }
 
-	narrow, err := newDecoderModel(rawModel(64), numericAlphabetSize, unlimited())
+	single, err := newDecoderModel(rawModel(1), numericAlphabetSize, &tableMemory{max: 0})
 	if err != nil {
 		test.Fatal(err)
 	}
-	if len(narrow.pool) != 64 || len(narrow.lookupTables) != 0 {
-		test.Errorf("narrow: pool %d, lookup tables %d", len(narrow.pool), len(narrow.lookupTables))
+	if single.fallback != entrySingle || len(single.pool) != 0 {
+		test.Errorf("single: entry %#x, pool %d", single.fallback, len(single.pool))
 	}
 
-	wide, err := newDecoderModel(rawModel(65), numericAlphabetSize, unlimited())
+	several, err := newDecoderModel(rawModel(65), numericAlphabetSize, &tableMemory{max: math.MaxInt64})
 	if err != nil {
 		test.Fatal(err)
 	}
-	if len(wide.pool) != 0 || len(wide.lookupTables) != frequencyTotal {
-		test.Errorf("wide: pool %d, lookup tables %d", len(wide.pool), len(wide.lookupTables))
+	if len(several.pool) != rangeCount+65 {
+		test.Errorf("several: pool %d", len(several.pool))
 	}
-	reserved := int64(4 * len(wide.lookupTables))
+	reserved := int64(4 * len(several.pool))
 	if _, err := newDecoderModel(rawModel(65), numericAlphabetSize, &tableMemory{max: reserved}); err != nil {
 		test.Errorf("at the reservation: %v", err)
 	}
@@ -86,8 +83,48 @@ func TestDecoderModelTables(test *testing.T) {
 	}
 }
 
-// Context 0 always codes one value, a lone symbol of frequency 4096, in a
-// search table; the structural stream has a wide table, read by lookup.
+// Every slot of a decoder table gives the symbol, first slot and frequency
+// that the encoder's table has, also where ranges are shared and at the
+// widest table.
+func TestDecoderTablesMatchTheEncoderTables(test *testing.T) {
+	state := uint32(1)
+	next := func(below uint32) uint32 {
+		state = state*1_103_515_245 + 12_345
+		return state >> 16 % below
+	}
+	for _, alphabetSize := range []int{numericAlphabetSize, structuralAlphabetSize} {
+		for round := range 200 {
+			// from two symbols to all of them, from equal counts to one that dominates
+			presentPercent := []uint32{3, 20, 60, 100}[round%4]
+			quantized := make([]byte, alphabetSize)
+			for symbol := range quantized {
+				isPresent := next(100) < presentPercent
+				if isPresent {
+					quantized[symbol] = byte(1 + next(1+uint32(round)%65))
+				}
+			}
+			quantized[0] = 1
+			quantized[alphabetSize-1] = maxQuantized
+			var model decoderModel
+			entry := model.appendTable(quantized)
+			table := newRansTable(quantized)
+			symbol := 0
+			for slot := range uint32(frequencyTotal) {
+				for uint32(table[symbol+1]) <= slot {
+					symbol++
+				}
+				start, frequency := table.find(uint8(symbol))
+				expected := uint32(symbol) | start<<firstSlotShift | frequency<<frequencyShift
+				if descriptor := model.descriptor(entry, slot); descriptor != expected {
+					test.Fatalf("%d symbols, round %d, slot %d: got %#x, want %#x", alphabetSize, round, slot, descriptor, expected)
+				}
+			}
+		}
+	}
+}
+
+// Context 0 of the numeric stream always codes one value: the only symbol
+// of its table. The structural stream has tables of every symbol.
 func TestStreamRoundTrip(test *testing.T) {
 	numeric := make([]codedValue, 40_000)
 	structural := make([]codedValue, 40_000)
@@ -97,14 +134,13 @@ func TestStreamRoundTrip(test *testing.T) {
 		structural[index] = codedValue{uint16(context), int32(index * 7 % 256)}
 	}
 	cases := []struct {
-		name            string
-		values          []codedValue
-		alphabetSize    int
-		isNumeric       bool
-		hasLookupTables bool
+		name         string
+		values       []codedValue
+		alphabetSize int
+		isNumeric    bool
 	}{
 		{name: "numeric", values: numeric, alphabetSize: numericAlphabetSize, isNumeric: true},
-		{name: "structural", values: structural, alphabetSize: structuralAlphabetSize, hasLookupTables: true},
+		{name: "structural", values: structural, alphabetSize: structuralAlphabetSize},
 	}
 	for _, streamCase := range cases {
 		test.Run(streamCase.name, func(test *testing.T) {
@@ -114,9 +150,6 @@ func TestStreamRoundTrip(test *testing.T) {
 			decoderModel, err := newDecoderModel(model.raw, streamCase.alphabetSize, &tableMemory{max: math.MaxInt64})
 			if err != nil {
 				test.Fatal(err)
-			}
-			if hasLookupTables := len(decoderModel.lookupTables) > 0; hasLookupTables != streamCase.hasLookupTables {
-				test.Errorf("lookup tables: %d slots", len(decoderModel.lookupTables))
 			}
 			body, isEncoded := encodeStream(model, streamCase.values, streamCase.isNumeric)
 			if !isEncoded {
