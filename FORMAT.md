@@ -599,7 +599,7 @@ loop:
     if d == 0: write 0x00, 0x00; break               // end of packet
     e = (prev + d) & 511
     es = entities[e]
-    bits7 = symbol(ENTITY_BITS, es.bits | (es.model << 7)) XOR es.bits
+    bits7 = (symbol(ENTITY_BITS, es.bits | (es.model << 7)) XOR es.bits) & 127
     w = (bits7 << 9) | e                             // u16
     if w == 0: error; break
     write w as 2 bytes, low byte first

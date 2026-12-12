@@ -201,6 +201,27 @@ fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     Ok((one_segment(&demo, &body)?, demo))
 }
 
+/// A file of one entity word whose `ENTITY_BITS` symbol is `bits_symbol`, after the gap
+/// `gap`, and the demo of entity 5 without bits.
+fn entity_word(gap: u8, bits_symbol: u8) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    use crate::protocol::SVC_PACKET_ENTITIES;
+    use crate::streams::{COMMAND, ENTITY_BITS, ENTITY_GAP, TIME, TYPE};
+    const DEM_ALL: u8 = 6;
+    const END: u8 = 255;
+    let payload = [SVC_PACKET_ENTITIES, 5, 0, 0, 0];
+    let demo = [&[0, DEM_ALL][..], &5u32.to_le_bytes(), &payload].concat();
+    let body = transform_body(
+        &[
+            (TIME, &[0]),
+            (TYPE, &[DEM_ALL]),
+            (COMMAND, &[SVC_PACKET_ENTITIES, END]),
+            (ENTITY_BITS, &[bits_symbol]),
+        ],
+        &[(ENTITY_GAP, &[gap, 0])],
+    )?;
+    Ok((one_segment(&demo, &body)?, demo))
+}
+
 fn one_segment(demo: &[u8], (models, body): &(Vec<u8>, Vec<u8>)) -> anyhow::Result<Vec<u8>> {
     let crc = crc32fast::hash(demo);
     let duration_ms = crate::segment::duration_ms(demo);
@@ -252,6 +273,11 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     let mut edited_file = base.clone();
     edited_file[4] = 4;
     add("version", edited_file, "version 4");
+    add(
+        "entity-word-zero",
+        entity_word(1, 1 << 7)?.0,
+        "entity 0 with the ENTITY_BITS symbol 128: bit 7 falls off, the word is 0 (FORMAT.md 4.8)",
+    );
     let mut edited = file_parts.clone();
     edited.segments.remove(2);
     add(
@@ -1208,6 +1234,13 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         escape_walks_on,
         &two_nops,
         "one frame of two svc_nop, the first as an escape of 1 byte, the second walked with its length of 0 (FORMAT.md 4.5): no encoder here writes it",
+    );
+    let (entity_bits_bit_7, entity_5) = entity_word(6, 1 << 7)?;
+    add(
+        "entity-bits-bit-7.mvdz",
+        entity_bits_bit_7,
+        &entity_5,
+        "one entity word whose ENTITY_BITS symbol is 128: bit 7 falls off (FORMAT.md 4.8): no encoder here writes it",
     );
     add("empty.normal.mvdz", encode_any(b"")?, b"", "an empty demo");
     let usercmd = usercmd_demo();
