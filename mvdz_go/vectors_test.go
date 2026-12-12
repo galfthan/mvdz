@@ -105,15 +105,18 @@ func TestSegmentsInFlight(test *testing.T) {
 		threads       = 4
 	)
 	for maxMemory, expected := range map[int64]int{
-		0:                              threads,
+		0:                              threads * batchPerThread,
 		1:                              1,
 		baseMemory + segmentMemory:     1,
 		baseMemory + 3*segmentMemory:   3,
-		baseMemory + 100*segmentMemory: threads,
+		baseMemory + 100*segmentMemory: threads * batchPerThread,
 	} {
 		if count := segmentsInFlight(maxMemory, threads, baseMemory, segmentMemory); count != expected {
 			test.Errorf("%d bytes: got %d, want %d", maxMemory, count, expected)
 		}
+	}
+	if count := segmentsInFlight(0, 1, baseMemory, segmentMemory); count != 1 {
+		test.Errorf("one thread: got %d, want 1", count)
 	}
 }
 

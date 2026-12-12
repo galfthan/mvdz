@@ -221,14 +221,24 @@ const (
 	decodeSegmentMemory = 2 << 20
 )
 
-// segmentsInFlight is as many segments as maxMemory holds beside baseMemory,
-// at least one, at most threads; 0 or less is no limit.
+// batchPerThread is the segments each of several threads takes from a batch:
+// starting the threads costs about as much as a segment, and a batch waits
+// for its slowest thread.
+const batchPerThread = 4
+
+// segmentsInFlight is the segments of a batch: as many as maxMemory holds
+// beside baseMemory, at least one, at most batchPerThread for each of several
+// threads; 0 or less is no limit. One thread takes one.
 func segmentsInFlight(maxMemory int64, threads int, baseMemory, segmentMemory int64) int {
+	maxSegments := 1
+	if threads > 1 {
+		maxSegments = threads * batchPerThread
+	}
 	if maxMemory <= 0 {
-		return threads
+		return maxSegments
 	}
 	affordable := (maxMemory - baseMemory) / segmentMemory
-	return int(min(max(affordable, 1), int64(threads)))
+	return int(min(max(affordable, 1), int64(maxSegments)))
 }
 
 func readUint32(input io.Reader) (uint32, error) {
