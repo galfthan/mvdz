@@ -26,6 +26,7 @@ encoders write the same bytes.
 - Information hiding: give every item the strictest visibility that compiles. Start private, widen one step only when a caller outside needs it. What a module exposes is its contract; everything else stays free to change without breaking anyone. Never widen speculatively.
 - Comments: names carry the meaning; comments are a fallback, only for what the name/code cannot say. ideally don't comment at all, 1-2 rows should be enough in 99% of cases where a comment is justified.
 - Use american english (e.g. color, not colour)
+- Commit messages and pull request descriptions carry no tool or AI attribution: no `Co-Authored-By` for an assistant, no session link, no "Generated with" footer.
 
 ## Naming across the spec, Rust, Go and C
 

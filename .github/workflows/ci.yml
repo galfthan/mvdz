@@ -87,7 +87,24 @@ jobs:
           cache: false
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
+      # with the Rust tool and the sample8 demos: both encoders write the same files
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mvdz_rust
+      - run: cargo build --profile fast -p mvdz_cli
+        working-directory: mvdz_rust
+      - uses: actions/cache@v6
+        id: sample8
+        with:
+          path: testdata/sample
+          key: sample8-${{ hashFiles('benchmarks/samples/sample8.txt') }}
+      - if: steps.sample8.outputs.cache-hit != 'true'
+        run: ../scripts/fetch_samples.sh sample8 ../testdata/sample
       - run: go test ./...
+        env:
+          MVDZ_TEST_DATA: ${{ github.workspace }}/testdata
+          MVDZ_REFERENCE_CLI: ${{ github.workspace }}/mvdz_rust/target/fast/mvdz
 
   c:
     runs-on: ubuntu-latest

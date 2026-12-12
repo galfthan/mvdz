@@ -339,7 +339,8 @@ static void packet_entities(segment_walker *walker, bool is_delta) {
         uint32_t number = (previous_number + gap) & 511;
         entity_state *entity = &walker->entities[number];
         uint32_t bits_context = entity->bits | (uint32_t)entity->model << 7;
-        uint32_t bits = walker_symbol(walker, STREAM_ENTITY_BITS, bits_context) ^ entity->bits;
+        uint32_t symbol = walker_symbol(walker, STREAM_ENTITY_BITS, bits_context);
+        uint32_t bits = (symbol ^ entity->bits) & 127;
         uint32_t word = bits << 9 | number;
         if (word == 0) {
             walker_fail(walker);

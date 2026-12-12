@@ -184,11 +184,11 @@ impl Layout {
     }
 
     pub(crate) fn add_segment(&mut self, header: SegmentHeader) -> Result<()> {
-        let raw_total = self.raw_total + u64::from(header.raw_len);
-        if raw_total > self.header.size {
+        let raw_len = u64::from(header.raw_len);
+        if raw_len > self.header.size - self.raw_total {
             return corrupt("segment sizes");
         }
-        self.raw_total = raw_total;
+        self.raw_total += raw_len;
         Ok(())
     }
 

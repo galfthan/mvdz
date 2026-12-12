@@ -105,7 +105,7 @@ describes the `.mvdz` file.
 | 0 | 4 | magic | `MVDZ` |
 | 4 | 4 | version | 3 |
 | 8 | 8 | size | length of the original demo in bytes |
-| 16 | 8 | duration_ms | demo time in milliseconds: the sum of the frame time bytes (4.4) |
+| 16 | 8 | duration_ms | demo time in milliseconds: the sum of the segments' `duration_ms` (2.3) |
 | 24 | 4 | crc32 | CRC-32 of the original demo |
 | 28 | 32 | sha256 | SHA-256 of the original demo |
 
@@ -136,7 +136,7 @@ body := meta | n u32 | n x { id u32 | raw_len u32 | len u32 | stream[len] }
   stream `id`, with the alphabet of its kind: 256 for a structural stream,
   65 for a numeric one.
 * The length of `meta` and the `raw_len` of all entries sum to at most
-  2^22 (4 MiB). A decoder checks this before it decodes any model, so no
+  2^22 (4 MiB). A decoder checks this before it decodes any listed model, so no
   model takes more memory than the format allows.
 * The models block holds the only models: every structural or numeric
   stream that a segment codes (3.1) is decoded with the model of its id
@@ -599,7 +599,7 @@ loop:
     if d == 0: write 0x00, 0x00; break               // end of packet
     e = (prev + d) & 511
     es = entities[e]
-    bits7 = symbol(ENTITY_BITS, es.bits | (es.model << 7)) XOR es.bits
+    bits7 = (symbol(ENTITY_BITS, es.bits | (es.model << 7)) XOR es.bits) & 127
     w = (bits7 << 9) | e                             // u16
     if w == 0: error; break
     write w as 2 bytes, low byte first
@@ -667,7 +667,7 @@ if ch & SND_VOLUME:      code_blob_byte(SOUND_MISC)
 if ch & SND_ATTENUATION: code_blob_byte(SOUND_MISC)
 e = (ch >> 3) & 1023
 number = code_symbol(SOUND_NUMBER, (ch & 7) | (min(e, 33) << 3))
-if protocol.coord_size != 2: copy_blob(SOUND_FLOAT, 12); return
+if coord != 2: copy_blob(SOUND_FLOAT, 12); return
 if 1 <= e <= 32: origin = players[e - 1].origins; kind = 1
 else:            origin = entities[e].origins;    kind = 2
 for i in 0..3: code_u16(SOUND_ORIGIN, [i | kind << 2, number], origin[i].last)     // section 5.1
@@ -682,7 +682,7 @@ not change it (section 5.2).
 ```
 t = code_symbol(TEMP_ENTITY_TYPE, previous_temp_entity | ((previous_command == SVC_TEMP_ENTITY) << 8))
 previous_temp_entity = t
-c = protocol.coord_size
+c = coord                                // section 4.1
 if c != 2:
     if t in {TE_LIGHTNING_1, TE_LIGHTNING_2, TE_LIGHTNING_3}: code_blob_bytes(TEMP_ENTITY_MISC, 2); copy_blob(TEMP_ENTITY_FLOAT, 6*c)
     elif t in {TE_GUNSHOT, TE_BLOOD}: code_blob_byte(TEMP_ENTITY_MISC); copy_blob(TEMP_ENTITY_FLOAT, 3*c)
@@ -1212,11 +1212,12 @@ encoder is checked by reproducing them byte for byte, and `vectors/lz-tokens.tsv
 its blob parser (rule 10) on its own.
 
 1. **Input** (`encode.rs:check_first_segment`): an encoder refuses input that does not
-   start like an MVD demo (`NotMvd`): empty input, a gzip stream (bytes `1f 8b`), or a
-   first frame that is not a whole frame of type 1, 3, 4, 5 or 6 carrying more than its
-   header, unless that frame walks without an escape (section 4) or 16 more whole frames
-   of type 1 to 6 follow it (`frame_run`, rule 2). The check reads the first segment
-   (rule 2) only. A damaged demo with an intact start is encoded.
+   start like an MVD demo (`NotMvd`): empty input and a gzip stream (bytes `1f 8b`) are
+   refused. Any other input is accepted when both hold: its first frame is a whole frame
+   of type 1, 3, 4, 5 or 6 carrying more than its header; and that frame walks without an
+   escape (section 4), or 16 more whole frames of type 1 to 6 follow it (`frame_run`,
+   rule 2). The check reads the first segment (rule 2) only. A damaged demo with an
+   intact start is encoded.
    The unchecked entry point (the fuzz targets' `encode_any`) writes any bytes.
 2. **Cut points** (`segment.rs:SegmentReader`): an empty demo has no segment.
    Otherwise walk the frames from the start (`frame_len`, rule 11) and cut after a frame
@@ -1236,8 +1237,9 @@ its blob parser (rule 10) on its own.
    `fte`, `mvd1` are the state at the end of the last segment before it whose
    walk succeeded (0 for the first).
 4. **Models** (`segment.rs:ModelBuilder`, `rans.rs:Tally::file_model`): every
-   structural and numeric stream gets one model, built from its symbol counts per
-   context summed over every segment whose walk succeeded:
+   structural and numeric stream with at least one counted symbol gets one model, built
+   from its symbol counts per context summed over the segments as counted below. A count
+   is a u32 that stays at 2^32 - 1 once it is there, also in the sums of contexts:
    * A context gets its own table where its entropy plus 48 + 6 bits per present symbol
      is below its cross-entropy against the fallback, or where the fallback lacks one of
      its symbols. Counts here are raw, not quantized. Two passes test every context
@@ -1247,7 +1249,7 @@ its blob parser (rule 10) on its own.
      integers, so every encoder selects the same tables:
 
      ```
-     log2_fixed(n) -> u64, n >= 1:             // log2 with 16 fraction bits, rounded down
+     log2_fixed(n) -> u64, n >= 1:             // log2 with 16 fraction bits, as these steps give it
          int = floor(log2(n))
          x = n shifted to [2^30, 2^31)         // left or right by |30 - int|
          frac = 0
@@ -1264,7 +1266,8 @@ its blob parser (rule 10) on its own.
      ```
 
      Check values: `log2_fixed(3) = 103872`, `log2_fixed(10) = 217705`,
-     `log2_fixed(1000) = 653117`, `log2_fixed(2^32 - 1) = 2097151`.
+     `log2_fixed(1000) = 653117`, `log2_fixed(2^32 - 1) = 2097151`. The steps are the
+     definition: they give `log2_fixed(14917) = 908634`, one below the exact floor.
    * A table stores `quantize(count)` per symbol: the `q` whose `quantized_weight`
      (section 6.3) is nearest to the count in ratio:
 
@@ -1477,7 +1480,8 @@ filtering it applies to demos and servers; tools that display demo content must 
 it.
 
 **Bit rot.** A CRC-32 covers every segment's decoded bytes and a second one the whole
-demo; a full decode also checks the demo's size. Corruption is detected, not repaired:
+demo; a full decode also checks the demo's size. Corruption of the demo's bytes is
+detected (the fields of section 7's "Not checked" are not covered), not repaired:
 there is no redundancy, and the reference refuses the whole file. Each segment decodes on
 its own given the models block, so a decoder that skips a damaged segment can still
 recover the others. Neither CRC detects a file replaced as a whole by another valid file;

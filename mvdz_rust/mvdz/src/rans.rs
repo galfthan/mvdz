@@ -135,8 +135,10 @@ impl Tally {
             } else {
                 row
             };
-            rows[row as usize * alphabet_size + symbol as usize] += 1;
-            global[symbol as usize] += 1;
+            // FORMAT.md 8 rule 4: a count stays at its maximum
+            let count = &mut rows[row as usize * alphabet_size + symbol as usize];
+            *count = count.saturating_add(1);
+            global[symbol as usize] = global[symbol as usize].saturating_add(1);
         }
     }
 
@@ -177,7 +179,7 @@ struct TableCost {
 
 fn add_counts(into: &mut [u32], counts: &[u32]) {
     for (total, &count) in into.iter_mut().zip(counts) {
-        *total += count;
+        *total = total.saturating_add(count);
     }
 }
 
@@ -1104,6 +1106,19 @@ mod tests {
         }
         assert!(decoder.is_done());
         Ok(())
+    }
+
+    #[test]
+    fn counts_stay_at_the_maximum() {
+        let mut tally = Tally::new(STRUCTURAL_ALPHABET_SIZE);
+        tally.add(&[7], &[0]);
+        tally.rows[7] = u32::MAX;
+        tally.global[7] = u32::MAX;
+        tally.add(&[7], &[0]);
+        assert_eq!((tally.rows[7], tally.global[7]), (u32::MAX, u32::MAX));
+        let mut total = [u32::MAX - 1];
+        add_counts(&mut total, &[5]);
+        assert_eq!(total, [u32::MAX]);
     }
 
     #[test]
