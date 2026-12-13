@@ -1491,7 +1491,7 @@ only a hash kept elsewhere does.
 
 ## Appendix A. Encoders
 
-**Raw model** (`rans.rs:raw_model`): `own_count`, the own contexts in ascending
+**Raw model** (`rans.rs:Tally::model_at`): `own_count`, the own contexts in ascending
 order (u16le each), the fallback table and the own tables in the order of their contexts,
 one byte per symbol: its quantized count.
 

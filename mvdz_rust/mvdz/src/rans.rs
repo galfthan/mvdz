@@ -17,18 +17,17 @@ const SCALE_BITS: u32 = 12;
 const FREQUENCY_TOTAL: u32 = 1 << SCALE_BITS;
 const LOWER_BOUND: u32 = 1 << 16;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Table {
-    quantized: Vec<u32>,
     frequencies: Vec<u32>,
     cumulative: Vec<u32>,
 }
 
 impl Table {
-    fn from_quantized(quantized: Vec<u32>) -> Self {
+    fn from_quantized(quantized: &[u8]) -> Self {
         let weights: Vec<u64> = quantized
             .iter()
-            .map(|&count| quantized_weight(count))
+            .map(|&count| quantized_weight(u32::from(count)))
             .collect();
         let frequencies = normalize(&weights, FREQUENCY_TOTAL);
         let mut cumulative = vec![0u32; frequencies.len() + 1];
@@ -36,7 +35,6 @@ impl Table {
             cumulative[symbol + 1] = cumulative[symbol] + frequencies[symbol];
         }
         Self {
-            quantized,
             frequencies,
             cumulative,
         }
@@ -75,28 +73,10 @@ fn cross_bits(counts: &[u32], reference: &[u32]) -> Option<u64> {
 }
 
 #[derive(Debug)]
-struct Model {
-    /// Ascending: `own_contexts[i]` codes with `tables[i + 1]`.
-    own_contexts: Vec<u32>,
-    map: Vec<u32>,
-    tables: Vec<Table>,
-}
-
-#[derive(Debug)]
-struct Counts {
-    alphabet_size: usize,
-    own_contexts: Vec<u32>,
-    own_rows: Vec<u32>,
-    rest: Vec<u32>,
-}
-
-#[derive(Debug)]
 pub(crate) struct Tally {
     alphabet_size: usize,
     row_of: Vec<u32>,
-    keys: Vec<u32>,
     rows: Vec<u32>,
-    global: Vec<u32>,
 }
 
 impl Tally {
@@ -104,9 +84,7 @@ impl Tally {
         Self {
             alphabet_size,
             row_of: Vec::new(),
-            keys: Vec::new(),
             rows: Vec::new(),
-            global: vec![0; alphabet_size],
         }
     }
 
@@ -117,28 +95,14 @@ impl Tally {
         if self.row_of.len() <= max_context {
             self.row_of.resize(max_context + 1, u32::MAX);
         }
-        let (row_of, rows, keys, global) = (
-            &mut self.row_of,
-            &mut self.rows,
-            &mut self.keys,
-            &mut self.global,
-        );
         for (&symbol, &context) in symbols.iter().zip(contexts) {
-            let context = u32::from(context);
-            let row = row_of[context as usize];
-            let row = if row == u32::MAX {
-                let row = keys.len() as u32;
-                row_of[context as usize] = row;
-                keys.push(context);
-                rows.resize(rows.len() + alphabet_size, 0);
-                row
-            } else {
-                row
-            };
-            // FORMAT.md 8 rule 4: a count stays at its maximum
-            let count = &mut rows[row as usize * alphabet_size + symbol as usize];
+            let offset = &mut self.row_of[context as usize];
+            if *offset == u32::MAX {
+                *offset = self.rows.len() as u32;
+                self.rows.resize(self.rows.len() + alphabet_size, 0);
+            }
+            let count = &mut self.rows[*offset as usize + symbol as usize];
             *count = count.saturating_add(1);
-            global[symbol as usize] = global[symbol as usize].saturating_add(1);
         }
     }
 
@@ -162,11 +126,67 @@ impl Tally {
     }
 
     fn model_at(&self, table_cost: TableCost) -> FileModel {
-        let model = build_model(&own_contexts(self, table_cost));
-        FileModel {
-            raw: raw_model(&model),
-            model,
+        let (own_contexts, fallback) = self.own_contexts(table_cost);
+        let mut raw = Vec::new();
+        write_usize(&mut raw, own_contexts.len());
+        let map_len = own_contexts
+            .last()
+            .map_or(0, |&context| context as usize + 1);
+        let mut map = vec![0; map_len];
+        for (index, &context) in own_contexts.iter().enumerate() {
+            raw.extend_from_slice(&context.to_le_bytes());
+            map[context as usize] = (index + 1) as u32;
         }
+        let offset = raw.len();
+        let rows = std::iter::once(fallback.as_slice())
+            .chain(own_contexts.iter().map(|&context| self.counts(context)));
+        for row in rows {
+            raw.extend(row.iter().map(|&count| quantize(count) as u8));
+        }
+        let tables = raw[offset..]
+            .chunks_exact(self.alphabet_size)
+            .map(Table::from_quantized)
+            .collect();
+        FileModel { map, tables, raw }
+    }
+
+    fn counts(&self, context: u16) -> &[u32] {
+        let offset = self.row_of[context as usize] as usize;
+        &self.rows[offset..offset + self.alphabet_size]
+    }
+
+    /// FORMAT.md 8 rule 4. Each pass sums the rows left for the next fallback.
+    fn own_contexts(&self, cost: TableCost) -> (Vec<u16>, Vec<u32>) {
+        let contexts: Vec<u16> = self
+            .row_of
+            .iter()
+            .enumerate()
+            .filter_map(|(context, &offset)| (offset != u32::MAX).then_some(context as u16))
+            .collect();
+        let mut fallback = vec![0; self.alphabet_size];
+        for row in self.rows.chunks_exact(self.alphabet_size) {
+            add_counts(&mut fallback, row);
+        }
+        let mut own = Vec::new();
+        for _ in 0..2 {
+            own.clear();
+            let mut rest = vec![0; self.alphabet_size];
+            for &context in &contexts {
+                let counts = self.counts(context);
+                let present = counts.iter().filter(|&&count| count > 0).count() as u64;
+                let table_bits = (cost.base + cost.per_symbol * present) << 16;
+                let own_cost = entropy_bits(counts) + table_bits;
+                let is_cheaper_as_own = cross_bits(counts, &fallback)
+                    .is_none_or(|fallback_cost| own_cost < fallback_cost);
+                if is_cheaper_as_own {
+                    own.push(context);
+                } else {
+                    add_counts(&mut rest, counts);
+                }
+            }
+            fallback = rest;
+        }
+        (own, fallback)
     }
 }
 
@@ -181,84 +201,6 @@ fn add_counts(into: &mut [u32], counts: &[u32]) {
     for (total, &count) in into.iter_mut().zip(counts) {
         *total = total.saturating_add(count);
     }
-}
-
-fn own_contexts(tally: &Tally, table_cost: TableCost) -> Counts {
-    let (alphabet_size, row_of, rows, keys) =
-        (tally.alphabet_size, &tally.row_of, &tally.rows, &tally.keys);
-    let row =
-        |context: u32| &rows[row_of[context as usize] as usize * alphabet_size..][..alphabet_size];
-    let mut own_contexts: Vec<u32> = Vec::new();
-    let mut fallback = tally.global.clone();
-    // the contexts not taken as own, summed: the fallback of the next pass
-    let mut rest = vec![0u32; alphabet_size];
-    for pass in 0..2 {
-        own_contexts.clear();
-        for &context in keys {
-            let counts = row(context);
-            let present_count = counts.iter().filter(|&&count| count > 0).count() as u64;
-            let table_bits = (table_cost.base + table_cost.per_symbol * present_count) << 16;
-            let own_cost = entropy_bits(counts) + table_bits;
-            let is_cheaper_as_own =
-                cross_bits(counts, &fallback).is_none_or(|fallback_cost| own_cost < fallback_cost);
-            if is_cheaper_as_own {
-                own_contexts.push(context);
-            } else {
-                add_counts(&mut rest, counts);
-            }
-        }
-        if pass == 0 {
-            fallback = std::mem::replace(&mut rest, vec![0u32; alphabet_size]);
-        }
-    }
-    own_contexts.sort_unstable();
-    let mut own_rows = Vec::with_capacity(own_contexts.len() * alphabet_size);
-    for &context in &own_contexts {
-        own_rows.extend_from_slice(row(context));
-    }
-    Counts {
-        alphabet_size,
-        own_contexts,
-        own_rows,
-        rest,
-    }
-}
-
-fn build_model(counts: &Counts) -> Model {
-    let alphabet_size = counts.alphabet_size;
-    let mut tables = vec![Table::from_quantized(
-        counts.rest.iter().map(|&count| quantize(count)).collect(),
-    )];
-    let map_len = (counts.own_contexts.last()).map_or(0, |&context| context as usize + 1);
-    let mut map = vec![0u32; map_len];
-    for (index, &context) in counts.own_contexts.iter().enumerate() {
-        tables.push(Table::from_quantized(
-            counts.own_rows[index * alphabet_size..(index + 1) * alphabet_size]
-                .iter()
-                .map(|&count| quantize(count))
-                .collect(),
-        ));
-        map[context as usize] = (index + 1) as u32;
-    }
-    Model {
-        own_contexts: counts.own_contexts.clone(),
-        map,
-        tables,
-    }
-}
-
-/// FORMAT.md 6.2: the count of own contexts, the own contexts (u16 each, ascending)
-/// and the quantized counts of every table, the fallback first.
-fn raw_model(model: &Model) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    write_usize(&mut bytes, model.own_contexts.len());
-    for &context in &model.own_contexts {
-        bytes.extend_from_slice(&(context as u16).to_le_bytes());
-    }
-    for table in &model.tables {
-        bytes.extend(table.quantized.iter().map(|&quantized| quantized as u8));
-    }
-    bytes
 }
 
 /// `None` for more own contexts than 16 bits can number.
@@ -559,7 +501,7 @@ impl<'a> RansDecoder<'a> {
 }
 
 /// `None` when the model has no code for one of the symbols under its context.
-fn rans_encode(model: &Model, symbols: &[u8], contexts: &[u16]) -> Option<Vec<u8>> {
+fn rans_encode(model: &FileModel, symbols: &[u8], contexts: &[u16]) -> Option<Vec<u8>> {
     let mut encoder = RansEncoder::new();
     for (&symbol, &context) in symbols.iter().zip(contexts).rev() {
         let table_index = model.map.get(context as usize).copied().unwrap_or(0) as usize;
@@ -573,7 +515,7 @@ fn rans_encode(model: &Model, symbols: &[u8], contexts: &[u16]) -> Option<Vec<u8
     Some(encoder.finish())
 }
 
-fn pack_body(model: &Model, symbols: &[u8], contexts: &[u16], extra: &[u8]) -> Option<Vec<u8>> {
+fn pack_body(model: &FileModel, symbols: &[u8], contexts: &[u16], extra: &[u8]) -> Option<Vec<u8>> {
     let body = rans_encode(model, symbols, contexts)?;
     let mut out = Vec::with_capacity(body.len() + extra.len() + 4);
     write_usize(&mut out, body.len());
@@ -597,7 +539,8 @@ fn unpack(body: &[u8]) -> Result<Unpacked<'_>> {
 
 #[derive(Debug)]
 pub(crate) struct FileModel {
-    model: Model,
+    map: Vec<u32>,
+    tables: Vec<Table>,
     raw: Vec<u8>,
 }
 
@@ -649,7 +592,7 @@ pub(crate) fn write_models_block(raw_models: &[(usize, &[u8])]) -> Result<Models
     let mut raw_len = meta.raw.len();
     write_usize(&mut body, raw_models.len());
     for &(stream, raw_model) in raw_models {
-        let coded = pack_body(&meta.model, raw_model, &previous_bytes(raw_model), &[])
+        let coded = pack_body(&meta, raw_model, &previous_bytes(raw_model), &[])
             .ok_or(Error::Internal("the meta model does not code a model"))?;
         write_usize(&mut body, stream);
         write_usize(&mut body, raw_model.len());
@@ -855,7 +798,7 @@ impl StreamWriter {
 /// `None` when the model has no code for one of the symbols under its context.
 pub(crate) fn encode_stream(stream: &StreamSymbols, file_model: &FileModel) -> Option<Vec<u8>> {
     pack_body(
-        &file_model.model,
+        file_model,
         &stream.symbols,
         &stream.contexts,
         &stream.mantissas,
@@ -1050,9 +993,7 @@ mod tests {
                 quantized[alphabet_size - 1] = MAX_QUANTIZED as u8;
                 let raw_model = [&0u32.to_le_bytes()[..], &quantized].concat();
                 let model = read_model(&raw_model, alphabet_size, &TableMemory::new(u64::MAX))?;
-                let table = Table::from_quantized(
-                    quantized.iter().map(|&count| u32::from(count)).collect(),
-                );
+                let table = Table::from_quantized(&quantized);
                 let mut symbol = 0;
                 for slot in 0..FREQUENCY_TOTAL {
                     while table.cumulative[symbol + 1] <= slot {
@@ -1096,9 +1037,8 @@ mod tests {
         let mut tally = Tally::new(STRUCTURAL_ALPHABET_SIZE);
         tally.add(&[7], &[0]);
         tally.rows[7] = u32::MAX;
-        tally.global[7] = u32::MAX;
         tally.add(&[7], &[0]);
-        assert_eq!((tally.rows[7], tally.global[7]), (u32::MAX, u32::MAX));
+        assert_eq!(tally.rows[7], u32::MAX);
         let mut total = [u32::MAX - 1];
         add_counts(&mut total, &[5]);
         assert_eq!(total, [u32::MAX]);
