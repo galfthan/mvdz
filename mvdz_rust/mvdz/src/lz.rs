@@ -3,7 +3,7 @@
 //! other stream uses.
 
 use crate::error::{Error, Result};
-use crate::math::clamped_bucket;
+use crate::math::bucket;
 use crate::memory::try_with_capacity;
 use crate::rans::{StreamDecoder, StreamSymbols, StreamWriter};
 use crate::streams::{LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL};
@@ -148,8 +148,7 @@ pub(crate) fn expand(decoders: &mut [StreamDecoder], len: usize) -> Result<Vec<u
 }
 
 fn bucket_context(value: usize) -> u32 {
-    const MAX_BUCKET: u8 = 63;
-    clamped_bucket(coded_value(value), MAX_BUCKET)
+    u32::from(bucket(coded_value(value)).0)
 }
 
 /// A length or distance as its stream codes it: within the blob bytes of one segment.

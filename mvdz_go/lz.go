@@ -82,7 +82,7 @@ func lzCode(data []byte, tokens []lzToken, streams *segmentStreams) {
 	position := 0
 	previousLen := 0
 	for _, token := range tokens {
-		lengthContext := lzBucketContext(previousLen)
+		lengthContext := residualBucket(int32(previousLen))
 		streams.collected[streamLZLength] = append(streams.collected[streamLZLength], codedValue{lengthContext, int32(token.length)})
 		if token.length == 0 {
 			previousByte := uint8(0)
@@ -92,7 +92,7 @@ func lzCode(data []byte, tokens []lzToken, streams *segmentStreams) {
 			streams.collected[streamLZLiteral] = append(streams.collected[streamLZLiteral], codedValue{uint16(previousByte), int32(token.literal)})
 			position++
 		} else {
-			distanceContext := lzBucketContext(token.length)
+			distanceContext := residualBucket(int32(token.length))
 			streams.collected[streamLZDistance] = append(streams.collected[streamLZDistance], codedValue{distanceContext, int32(token.distance)})
 			position += token.length
 		}
@@ -105,7 +105,7 @@ func lzExpand(streams *segmentStreams, blobTotal int) ([]byte, error) {
 	blobBytes := make([]byte, 0, blobTotal)
 	previousLen := 0
 	for len(blobBytes) < blobTotal {
-		codedLen, isDecoded := streams.residual(streamLZLength, lzBucketContext(previousLen), 0)
+		codedLen, isDecoded := streams.residual(streamLZLength, residualBucket(int32(previousLen)), 0)
 		if !isDecoded || codedLen < 0 {
 			return nil, corrupt("blob tokens")
 		}
@@ -121,7 +121,7 @@ func lzExpand(streams *segmentStreams, blobTotal int) ([]byte, error) {
 			}
 			blobBytes = append(blobBytes, literal)
 		} else {
-			codedDistance, isDecoded := streams.residual(streamLZDistance, lzBucketContext(length), 0)
+			codedDistance, isDecoded := streams.residual(streamLZDistance, residualBucket(int32(length)), 0)
 			distance := int(codedDistance)
 			isInside := isDecoded && distance >= 1 && distance <= len(blobBytes) && length <= blobTotal-len(blobBytes)
 			if !isInside {
@@ -135,9 +135,4 @@ func lzExpand(streams *segmentStreams, blobTotal int) ([]byte, error) {
 		previousLen = length
 	}
 	return blobBytes, nil
-}
-
-func lzBucketContext(value int) uint16 {
-	const maxBucket = 63
-	return min(residualBucket(int32(value)), maxBucket)
 }

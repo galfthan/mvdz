@@ -1109,20 +1109,20 @@ streams hold the tokens, each coded as any other stream of its kind:
 
 | Stream | Per token | Context |
 |---|---|---|
-| 34 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = min(residual_bucket(length of the token before), 63)`, 0 for the first token |
+| 34 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = residual_bucket(length of the token before)`, 0 for the first token |
 | 15 `LZ_LITERAL` | a literal: the byte | the byte produced before it, 0 at the start |
-| 35 `LZ_DISTANCE` | a match: the distance | `f0 = min(residual_bucket(length), 63)` |
+| 35 `LZ_DISTANCE` | a match: the distance | `f0 = residual_bucket(length)` |
 
 ```
 out = []                                   // the blob bytes
 previous = 0
 while len(out) < blob_total:
-    length = value(34, [min(residual_bucket(previous), 63)])
+    length = value(34, [residual_bucket(previous)])
     if length < 0: error
     if length == 0:
         out.push(symbol(15, last byte of out, or 0 if out is empty))
     else:
-        distance = value(35, [min(residual_bucket(length), 63)])
+        distance = value(35, [residual_bucket(length)])
         if distance < 1 or distance > len(out): error
         if length > blob_total - len(out): error
         repeat length times: out.push(out[len(out) - distance])    // byte by byte: a match may overlap itself
