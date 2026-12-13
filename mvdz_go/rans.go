@@ -1,6 +1,7 @@
 package mvdz
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -123,11 +124,9 @@ const (
 	entrySingle = 1 << 30
 )
 
-// A table has rangeCount ranges of rangeSize slots.
-const (
-	rangeCount = 128
-	rangeSize  = frequencyTotal / rangeCount
-)
+// rangeCount is the entries a table of several symbols takes beside its
+// descriptors in the memory reserved, as the range entries of Rust and C do.
+const rangeCount = 128
 
 // The descriptor of a symbol: the symbol, its first slot and its frequency,
 // which is 1 to 4095 in a table of several symbols.
@@ -138,11 +137,10 @@ const (
 )
 
 // decoderModel is the model of one stream as the decoder reads symbols with
-// it, FORMAT.md 6.4. A table in pool is rangeCount range entries, then a
-// descriptor for each present symbol in slot order. The entry of a range that
-// one symbol covers is that symbol's descriptor; of any other range, the index
-// in the table of the first descriptor with slots in the range (below
-// 1<<frequencyShift: no frequency).
+// it, FORMAT.md 6.4. A table in pool is a descriptor for each present symbol,
+// the most frequent first.
+// ponytail: Rust and C find the symbol by the range of the slot; measured in
+// Go, the search that starts at the most frequent symbol is faster.
 type decoderModel struct {
 	entryOf  []uint32 // by context; contexts past its end use fallback
 	fallback uint32
@@ -157,7 +155,7 @@ func newDecoderModel(raw []byte, alphabetSize int, memory *tableMemory) (*decode
 	tableCount := len(ownContexts) + 1
 	// present (frequency >= 1) exactly when the quantized count is non-zero
 	// (normalize): the layout is known before any table is built
-	poolLen := 0
+	poolLen, reservedLen := 0, 0
 	for index := range tableCount {
 		presentCount := 0
 		for _, count := range quantizedTables[index*alphabetSize:][:alphabetSize] {
@@ -166,14 +164,15 @@ func newDecoderModel(raw []byte, alphabetSize int, memory *tableMemory) (*decode
 			}
 		}
 		if presentCount > 1 {
-			poolLen += rangeCount + presentCount
+			poolLen += presentCount
+			reservedLen += rangeCount + presentCount
 		}
 	}
 	entryOfLen := 0
 	if len(ownContexts) > 0 {
 		entryOfLen = int(ownContexts[len(ownContexts)-1]) + 1
 	}
-	if err := memory.reserve(int64(4 * (poolLen + entryOfLen))); err != nil {
+	if err := memory.reserve(int64(4 * (reservedLen + entryOfLen))); err != nil {
 		return nil, err
 	}
 	// at most maxOwnCount+1 tables: every offset is below entrySingle
@@ -213,40 +212,25 @@ func (model *decoderModel) appendTable(quantized []byte) uint32 {
 		return entrySingle | presentSymbols[0]
 	}
 	offset := len(model.pool)
-	model.pool = append(model.pool, make([]uint32, rangeCount)...)
 	firstSlot := uint32(0)
 	for index, frequency := range normalize(weights, frequencyTotal) {
-		endSlot := firstSlot + uint32(frequency)
 		descriptor := presentSymbols[index] | firstSlot<<firstSlotShift | uint32(frequency)<<frequencyShift
-		descriptorIndex := uint32(len(model.pool) - offset)
 		model.pool = append(model.pool, descriptor)
-		// every range belongs to the symbol its first slot is in
-		for slotRange := (firstSlot + rangeSize - 1) / rangeSize; slotRange*rangeSize < endSlot; slotRange++ {
-			isCovered := (slotRange+1)*rangeSize <= endSlot
-			if isCovered {
-				model.pool[offset+int(slotRange)] = descriptor
-			} else {
-				model.pool[offset+int(slotRange)] = descriptorIndex
-			}
-		}
-		firstSlot = endSlot
+		firstSlot += uint32(frequency)
 	}
+	slices.SortFunc(model.pool[offset:], func(a, b uint32) int {
+		return cmp.Or(cmp.Compare(b>>frequencyShift, a>>frequencyShift), cmp.Compare(a, b))
+	})
 	return uint32(offset)
 }
 
 // descriptor is of the symbol that holds slot, in the table at offset.
 func (model *decoderModel) descriptor(offset uint32, slot uint32) uint32 {
-	table := model.pool[offset:]
-	descriptor := table[slot/rangeSize]
-	if descriptor>>frequencyShift != 0 {
-		return descriptor
-	}
-	// at most rangeSize symbols share a range, and the last symbol ends at
-	// the last slot: the search ends within the table
-	for index := descriptor; ; index++ {
-		descriptor = table[index]
-		endSlot := descriptor>>firstSlotShift&firstSlotMask + descriptor>>frequencyShift
-		if slot < endSlot {
+	// the symbols of a table hold every slot: the search ends within it; a
+	// slot below a symbol's first wraps past its frequency
+	for index := offset; ; index++ {
+		descriptor := model.pool[index]
+		if slot-descriptor>>firstSlotShift&firstSlotMask < descriptor>>frequencyShift {
 			return descriptor
 		}
 	}

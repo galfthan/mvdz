@@ -70,10 +70,10 @@ func TestDecoderModelTables(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if len(several.pool) != rangeCount+65 {
+	if len(several.pool) != 65 {
 		test.Errorf("several: pool %d", len(several.pool))
 	}
-	reserved := int64(4 * len(several.pool))
+	reserved := int64(4 * (rangeCount + len(several.pool)))
 	if _, err := newDecoderModel(rawModel(65), numericAlphabetSize, &tableMemory{max: reserved}); err != nil {
 		test.Errorf("at the reservation: %v", err)
 	}
