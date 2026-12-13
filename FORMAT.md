@@ -428,7 +428,7 @@ Fresh for every segment; zero unless noted:
 | `stat_previous_index` | u8 | 255 | reset to 255 at each payload start |
 | `last_header` | u8 | 0 | per segment |
 | `previous_temp_entity` | u8 | 0 | per segment |
-| `players[256]` | {flags u16, frame u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
+| `players[256]` | {flags u16, frame u8, frame_age u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
 | `usercmd_previous_players[2]` | u8 | 0 | per segment |
 | `usercmds[256]` | {drop, msec, grid, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
 | `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
@@ -522,7 +522,8 @@ for the first), updated after `command()` returns.
 number = code_blob_byte(PLAYER_NUMBER)
 ps = players[number]                                     // by reference
 flags = player_info_flags(ps.flags)
-frame = code_symbol_residual(PLAYER_FRAME, ps.frame | (flags & (DF_DEAD | DF_GIB)), ps.frame)
+frame = code_symbol_residual(PLAYER_FRAME, ps.frame | (flags & (DF_DEAD | DF_GIB)) | ps.frame_age << 10, ps.frame)
+ps.frame_age = frame == ps.frame ? min(ps.frame_age + 1, 15) : 0
 player_origins_and_angles(ps, flags)                     // sections 5.3 and 5.4
 if flags & DF_MODEL:    code_blob_byte(PLAYER_MODEL)
 if flags & DF_SKIN_NUM: code_blob_byte(PLAYER_SKIN)
@@ -531,7 +532,8 @@ if flags & DF_WEAPON_FRAME: ps.weapon_frame = code_symbol_residual(PLAYER_WEAPON
 ps.flags = flags; ps.frame = frame
 ```
 
-`DF_DEAD` is 1<<8 and `DF_GIB` 1<<9. The origin coords come first (flag
+`DF_DEAD` is 1<<8 and `DF_GIB` 1<<9. `frame_age` counts the records of the
+player since its frame last changed. The origin coords come first (flag
 bits 0-2, 2 or 4 bytes each), then the angles (flag bits 3-5, 2 bytes
 each).
 

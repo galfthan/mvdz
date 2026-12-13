@@ -170,11 +170,17 @@ func (walker *segmentWalker) updateStat() {
 
 // FORMAT.md 4.7
 func (walker *segmentWalker) playerInfo() {
+	const maxFrameAge = 15
 	number := walker.codeBlobByte(streamPlayerNumber)
 	player := &walker.players[number]
 	flags := walker.playerInfoFlags(player.flags)
-	frameContext := uint16(player.frame) | flags&(dfDead|dfGib)
+	frameContext := uint16(player.frame) | flags&(dfDead|dfGib) | uint16(player.frameAge)<<10
 	frame := walker.codeSymbolResidual(streamPlayerFrame, frameContext, player.frame)
+	if frame == player.frame {
+		player.frameAge = min(player.frameAge+1, maxFrameAge)
+	} else {
+		player.frameAge = 0
+	}
 
 	walker.playerOriginsAndAngles(player, flags)
 
@@ -744,6 +750,7 @@ func (walker *segmentWalker) usercmdGridAngle(axis int, track *axisTrack) {
 type playerState struct {
 	flags           uint16
 	frame           uint8
+	frameAge        uint8 // the player infos since frame last changed, FORMAT.md 4.7
 	weaponFrame     uint8
 	origins, angles [3]axisTrack // FORMAT.md 5.3 and 5.4
 	frameTimes      frameTimes

@@ -1,6 +1,7 @@
 typedef struct player_state {
     uint16_t flags;
     uint8_t frame;
+    uint8_t frame_age; /* the player infos since frame last changed, FORMAT.md 4.7 */
     uint8_t weapon_frame;
     axis_track origins[3]; /* FORMAT.md 5.3 */
     axis_track angles[3];  /* FORMAT.md 5.4 */
@@ -274,11 +275,18 @@ static void update_stat(segment_walker *walker) {
 
 /* FORMAT.md 4.7 */
 static void player_info(segment_walker *walker) {
+    enum { MAX_FRAME_AGE = 15 };
     uint8_t number = code_blob_byte(walker, STREAM_PLAYER_NUMBER);
     player_state *player = &walker->players[number];
     uint16_t flags = player_info_flags(walker, player->flags);
-    uint32_t frame_context = player->frame | (flags & (DF_DEAD | DF_GIB));
+    uint32_t frame_context =
+        player->frame | (flags & (DF_DEAD | DF_GIB)) | (uint32_t)player->frame_age << 10;
     uint8_t frame = code_symbol_residual(walker, STREAM_PLAYER_FRAME, frame_context, player->frame);
+    if (frame != player->frame) {
+        player->frame_age = 0;
+    } else if (player->frame_age < MAX_FRAME_AGE) {
+        player->frame_age++;
+    }
 
     player_origins_and_angles(walker, player, flags);
 

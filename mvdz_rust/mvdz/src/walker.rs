@@ -213,14 +213,22 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     fn player_info(&mut self) {
         const DF_DEAD: u16 = 1 << 8;
         const DF_GIB: u16 = 1 << 9;
+        const MAX_FRAME_AGE: u8 = 15;
         let number = self.io.code_blob_byte(PLAYER_NUMBER);
         let player = &mut self.players[number as usize];
         let flags = self.io.player_info_flags(player.flags);
         let frame = self.io.code_symbol_residual(
             PLAYER_FRAME,
-            u32::from(player.frame) | u32::from(flags & (DF_DEAD | DF_GIB)),
+            u32::from(player.frame)
+                | u32::from(flags & (DF_DEAD | DF_GIB))
+                | u32::from(player.frame_age) << 10,
             player.frame,
         );
+        player.frame_age = if frame == player.frame {
+            (player.frame_age + 1).min(MAX_FRAME_AGE)
+        } else {
+            0
+        };
         let has_float_coords = self.protocol.has_float_coords();
         self.io
             .player_origins_and_angles(player, flags, self.time, has_float_coords);
@@ -951,6 +959,8 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
 struct PlayerState {
     flags: u16,
     frame: u8,
+    /// The player infos since `frame` last changed (FORMAT.md 4.7).
+    frame_age: u8,
     weapon_frame: u8,
     origins: [AxisTrack; 3], // FORMAT.md 5.3
     angles: [AxisTrack; 3],  // FORMAT.md 5.4
