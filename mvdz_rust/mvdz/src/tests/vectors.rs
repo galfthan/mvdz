@@ -183,7 +183,7 @@ fn token_models(
 
 /// A file whose only command loop escapes one command and walks the next, and its demo.
 fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    use crate::streams::{COMMAND, ESCAPE_LENGTH, RAW, TIME, TYPE};
+    use crate::streams::{COMMAND, RAW, TIME, TYPE};
     const DEM_ALL: u8 = 6;
     const SVC_NOP: u8 = 1;
     const ESCAPE: u8 = 0;
@@ -194,9 +194,9 @@ fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
         &[
             (TIME, &[0]),
             (TYPE, &[DEM_ALL]),
-            (COMMAND, &[ESCAPE, SVC_NOP, 0, 0, 0, END]),
+            (COMMAND, &[ESCAPE, 1, 0, 0, SVC_NOP, 0, 0, 0, END]),
         ],
-        &[(ESCAPE_LENGTH, &1u32.to_le_bytes()), (RAW, &[SVC_NOP])],
+        &[(RAW, &[SVC_NOP])],
     )?;
     Ok((one_segment(&demo, &body)?, demo))
 }
@@ -271,8 +271,8 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
         "one bit of the header's CRC-32 flipped",
     );
     let mut edited_file = base.clone();
-    edited_file[4] = 4;
-    add("version", edited_file, "version 4");
+    edited_file[4] = 2;
+    add("version", edited_file, "version 2");
     add(
         "entity-word-zero",
         entity_word(1, 1 << 7)?.0,
@@ -422,7 +422,7 @@ fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()>
     add(
         "table-id",
         with_table(&edited),
-        "a blob stream with id 315, past the last",
+        "a blob stream with id 303, past the last",
     );
     let mut edited = table.clone();
     edited.entries[last_blob].0 = table.entries[blob_at[blob_at.len() - 2]].0;

@@ -123,7 +123,8 @@ impl StreamTable {
         let stream_count = next()?;
         let mut entries = Vec::new();
         for _ in 0..stream_count {
-            entries.push((next()?, next()?));
+            let entry = next()?;
+            entries.push((entry & 511, entry >> 9));
         }
         Ok(Self {
             fields,
@@ -139,8 +140,7 @@ impl StreamTable {
             crate::fields::write_usize(&mut out, field);
         }
         for &(id, size) in &self.entries {
-            crate::fields::write_usize(&mut out, id);
-            crate::fields::write_usize(&mut out, size);
+            crate::fields::write_usize(&mut out, id | size << 9);
         }
         out.extend_from_slice(&self.bodies);
         out

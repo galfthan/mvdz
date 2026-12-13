@@ -49,17 +49,15 @@ static mvdz_error parse_transform_header(const uint8_t *coded, uint32_t coded_le
     uint64_t blob_total = 0;
     for (uint32_t index = 0; index < entry_count; index++) {
         stream_entry *entry = &header->entries[index];
-        entry->id = read_uint32(&fields);
+        uint32_t packed = read_uint32(&fields);
+        entry->id = packed & 511;
         if (fields.is_short) {
             return corrupt("stream table");
         }
         if (entry->id >= STREAM_COUNT) {
             return corrupt("stream id");
         }
-        entry->len = read_uint32(&fields);
-        if (fields.is_short) {
-            return corrupt("stream table");
-        }
+        entry->len = packed >> 9;
         if (entry->id < next_id) {
             return corrupt("stream order");
         }

@@ -1,5 +1,5 @@
 enum {
-    FORMAT_VERSION = 3,
+    FORMAT_VERSION = 1,
     HEADER_SIZE = 60,
     SHA256_SIZE = 32,
 

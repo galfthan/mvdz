@@ -76,7 +76,7 @@ func (streams *segmentStreams) isStreamDone(stream int) bool {
 }
 
 func (streams *segmentStreams) hasEscape() bool {
-	return len(streams.blobs[streamEscapeLength]) > 0
+	return len(streams.blobs[streamRaw]) > 0
 }
 
 // walkSegment is false if the transform cannot represent the segment;
@@ -224,8 +224,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if !isEncoded {
 			return nil, false
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(body)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(body))<<9)
 		bodies = append(bodies, body...)
 		entryCount++
 	}
@@ -233,8 +232,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if len(blob) == 0 {
 			continue
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(blob)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(blob))<<9)
 		entryCount++
 	}
 
@@ -388,17 +386,15 @@ func parseTransformHeader(coded []byte, rawLen uint32) (*transformHeader, error)
 	bodyTotal := uint64(0)
 	for index := range header.entries {
 		entry := &header.entries[index]
-		entry.id = fields.readUint32()
+		packed := fields.readUint32()
+		entry.id = packed & 511
 		if fields.isShort {
 			return nil, corrupt("stream table")
 		}
 		if entry.id >= streamCount {
 			return nil, corrupt("stream id")
 		}
-		entry.len = fields.readUint32()
-		if fields.isShort {
-			return nil, corrupt("stream table")
-		}
+		entry.len = packed >> 9
 		if entry.id < nextID {
 			return nil, corrupt("stream order")
 		}

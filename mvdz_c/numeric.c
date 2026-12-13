@@ -21,6 +21,11 @@ static int32_t axis_track_velocity(const axis_track *track) {
     return (int16_t)(track->last - track->previous);
 }
 
+static uint32_t axis_track_context(const axis_track *track, uint32_t axis) {
+    return min_uint32(residual_bucket(track->residual), 23) |
+           min_uint32(residual_bucket(axis_track_velocity(track)), 23) << 5 | axis << 10;
+}
+
 static void axis_track_push(axis_track *track, uint16_t value, int32_t residual) {
     track->previous = track->last;
     track->last = value;

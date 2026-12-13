@@ -6,6 +6,10 @@ type axisTrack struct {
 	residual       int16
 }
 
+func (track *axisTrack) context(axis int) uint16 {
+	return min(residualBucket(int32(track.residual)), 23) | min(residualBucket(track.velocity()), 23)<<5 | uint16(axis)<<10
+}
+
 func (track *axisTrack) velocity() int32 {
 	return int32(int16(track.last - track.previous))
 }
