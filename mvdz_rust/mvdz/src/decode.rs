@@ -2,8 +2,8 @@
 
 use crate::error::{Error, Result, corrupt};
 use crate::format::{
-    HEADER_SIZE, Header, LEN_FIELD_SIZE, Layout, MAX_MODELS_LEN, SEGMENT_FIELDS_SIZE,
-    SegmentHeader, check_coded_len, parse_segment_header,
+    HEADER_SIZE, Header, LEN_FIELD_SIZE, MAX_MODELS_LEN, SEGMENT_FIELDS_SIZE, SegmentHeader,
+    check_coded_len, parse_header, parse_segment_header,
 };
 use crate::memory::{DEFAULT_MAX_MEMORY, segments_in_flight, try_zeroed};
 use crate::parallel::{parallel_map, thread_count};
@@ -24,9 +24,12 @@ pub(crate) fn decode(file: &[u8], max_threads: u8) -> Result<Vec<u8>> {
 #[derive(Debug)]
 pub struct Decoder<R: Read> {
     input: R,
-    layout: Layout,
+    header: Header,
+    /// None until read, empty for a file without models.
+    models: Option<Models>,
+    raw_total: u64,
     partial_block: Vec<u8>,
-    current: Option<Vec<u8>>,
+    current: Vec<u8>,
     /// Into `current`.
     position: usize,
     ready: VecDeque<Vec<u8>>,
@@ -49,12 +52,13 @@ impl<R: Read> Decoder<R> {
     pub fn new(mut input: R) -> Result<Self> {
         let mut header = [0u8; HEADER_SIZE];
         let filled = read_up_to(&mut input, &mut header)?;
-        let layout = Layout::new(&header[..filled])?;
         Ok(Self {
             input,
-            layout,
+            header: parse_header(&header[..filled])?,
+            models: None,
+            raw_total: 0,
             partial_block: Vec::new(),
-            current: None,
+            current: Vec::new(),
             position: 0,
             ready: VecDeque::new(),
             deferred_error: None,
@@ -83,15 +87,15 @@ impl<R: Read> Decoder<R> {
     }
 
     pub fn header(&self) -> &Header {
-        self.layout.header()
+        &self.header
     }
 
     pub(crate) fn read_demo(&mut self, buffer: &mut [u8]) -> Result<usize> {
-        if self.position == self.current_bytes().len() {
-            self.current = self.next_segment()?;
+        if self.position == self.current.len() {
+            self.current = self.next_segment()?.unwrap_or_default();
             self.position = 0;
         }
-        let unread = &self.current_bytes()[self.position..];
+        let unread = &self.current[self.position..];
         let len = buffer.len().min(unread.len());
         buffer[..len].copy_from_slice(&unread[..len]);
         self.position += len;
@@ -113,10 +117,6 @@ impl<R: Read> Decoder<R> {
         next
     }
 
-    fn current_bytes(&self) -> &[u8] {
-        self.current.as_deref().unwrap_or_default()
-    }
-
     fn advance(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             if let Some(segment) = self.ready.pop_front() {
@@ -128,9 +128,9 @@ impl<R: Read> Decoder<R> {
             if self.is_done {
                 return Ok(None);
             }
-            if !self.layout.has_models() {
+            if self.models.is_none() {
                 self.read_models()?;
-            } else if self.layout.is_complete() {
+            } else if self.raw_total == self.header.size() {
                 self.finish()?;
             } else {
                 self.decode_batch()?;
@@ -148,11 +148,11 @@ impl<R: Read> Decoder<R> {
         let body = self.read_body(len)?;
         let models = if len > 0 {
             let max_models_memory = self.max_memory.max(BASE_MEMORY + SEGMENT_MEMORY);
-            Some(read_models_block(&body, self.threads, max_models_memory)?)
+            read_models_block(&body, self.threads, max_models_memory)?
         } else {
-            None
+            Vec::new()
         };
-        self.layout.set_models(models);
+        self.models = Some(models);
         Ok(())
     }
 
@@ -161,8 +161,7 @@ impl<R: Read> Decoder<R> {
         if read_up_to(&mut self.input, &mut trailing)? != 0 {
             return corrupt("trailing bytes");
         }
-        self.layout.finish()?;
-        if self.demo_crc32.clone().finalize() != self.layout.header().crc32() {
+        if self.demo_crc32.clone().finalize() != self.header.crc32() {
             return corrupt("checksum mismatch");
         }
         self.is_done = true;
@@ -208,7 +207,11 @@ impl<R: Read> Decoder<R> {
         check_coded_len(coded_len)?;
         let body = self.read_body(coded_len + SEGMENT_FIELDS_SIZE as u64)?;
         let header = parse_segment_header(&body[..SEGMENT_FIELDS_SIZE])?;
-        self.layout.add_segment(header)?;
+        let raw_len = u64::from(header.raw_len());
+        if raw_len > self.header.size() - self.raw_total {
+            return corrupt("segment sizes");
+        }
+        self.raw_total += raw_len;
         Ok((header, body))
     }
 
@@ -222,7 +225,7 @@ impl<R: Read> Decoder<R> {
             SEGMENT_MEMORY,
         );
         let mut segments = Vec::new();
-        while segments.len() < batch_len && !self.layout.is_complete() {
+        while segments.len() < batch_len && self.raw_total < self.header.size() {
             match self.read_segment() {
                 Ok(segment) => segments.push(segment),
                 Err(error) if segments.is_empty() => return Err(error),
@@ -233,7 +236,7 @@ impl<R: Read> Decoder<R> {
                 }
             }
         }
-        let models = self.layout.models();
+        let models = self.models.as_ref();
         let decoded = parallel_map(self.threads, &segments, |(header, body)| {
             let mut bytes = try_zeroed(header.raw_len() as usize)?;
             decode_segment(models, body, *header, &mut bytes)?;

@@ -161,7 +161,7 @@ offset in the demo is the sum of the `raw_len` of all earlier segments,
 and its start time the sum of their `duration_ms`: a reader finds the
 segment of a demo time from the segment fields alone, without decoding.
 The running sum of `raw_len` never exceeds the header's `size`
-(`format.rs:Layout::add_segment`).
+(`decode.rs:Decoder::read_segment`).
 
 **Completeness.** The file is complete when the segments' `raw_len` sum to
 the header's `size`. A file that ends before that is incomplete; bytes
@@ -1109,20 +1109,20 @@ streams hold the tokens, each coded as any other stream of its kind:
 
 | Stream | Per token | Context |
 |---|---|---|
-| 34 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = min(residual_bucket(length of the token before), 63)`, 0 for the first token |
+| 34 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = residual_bucket(length of the token before)`, 0 for the first token |
 | 15 `LZ_LITERAL` | a literal: the byte | the byte produced before it, 0 at the start |
-| 35 `LZ_DISTANCE` | a match: the distance | `f0 = min(residual_bucket(length), 63)` |
+| 35 `LZ_DISTANCE` | a match: the distance | `f0 = residual_bucket(length)` |
 
 ```
 out = []                                   // the blob bytes
 previous = 0
 while len(out) < blob_total:
-    length = value(34, [min(residual_bucket(previous), 63)])
+    length = value(34, [residual_bucket(previous)])
     if length < 0: error
     if length == 0:
         out.push(symbol(15, last byte of out, or 0 if out is empty))
     else:
-        distance = value(35, [min(residual_bucket(length), 63)])
+        distance = value(35, [residual_bucket(length)])
         if distance < 1 or distance > len(out): error
         if length > blob_total - len(out): error
         repeat length times: out.push(out[len(out) - distance])    // byte by byte: a match may overlap itself
@@ -1140,7 +1140,7 @@ writes are in section 8.
 
 A reader refuses a file that breaks any rule of this document:
 
-* **Layout rules** (`decode.rs:Decoder`, `format.rs:Layout`): those of section 2, on the
+* **Layout rules** (`decode.rs:Decoder`): those of section 2, on the
   header, the models block and each segment's fields. Each is checked before the block it
   covers is decoded. A file that ends inside a field or a block, or before it is complete
   (2.3), is corrupt.
@@ -1491,7 +1491,7 @@ only a hash kept elsewhere does.
 
 ## Appendix A. Encoders
 
-**Raw model** (`rans.rs:raw_model`): `own_count`, the own contexts in ascending
+**Raw model** (`rans.rs:Tally::model_at`): `own_count`, the own contexts in ascending
 order (u16le each), the fallback table and the own tables in the order of their contexts,
 one byte per symbol: its quantized count.
 

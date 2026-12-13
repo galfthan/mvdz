@@ -2,7 +2,6 @@
 
 use crate::error::{Error, Result, corrupt};
 use crate::fields::{read_array, read_u32, read_u64, write_u32, write_usize};
-use crate::rans::Models;
 use std::time::Duration;
 
 pub(crate) const MAGIC: &[u8; 4] = b"MVDZ";
@@ -144,64 +143,6 @@ pub(crate) fn parse_segment_header(body: &[u8]) -> Result<SegmentHeader> {
         return corrupt("segment too large");
     }
     Ok(SegmentHeader { raw_len, crc32 })
-}
-
-/// The layout rules (FORMAT.md 7) over the blocks read so far.
-#[derive(Debug)]
-pub(crate) struct Layout {
-    header: Header,
-    models: Option<Models>,
-    has_models: bool,
-    raw_total: u64,
-}
-
-impl Layout {
-    pub(crate) fn new(header: &[u8]) -> Result<Self> {
-        Ok(Self {
-            header: parse_header(header)?,
-            models: None,
-            has_models: false,
-            raw_total: 0,
-        })
-    }
-
-    pub(crate) fn header(&self) -> &Header {
-        &self.header
-    }
-
-    pub(crate) fn models(&self) -> Option<&Models> {
-        self.models.as_ref()
-    }
-
-    pub(crate) fn has_models(&self) -> bool {
-        self.has_models
-    }
-
-    /// `None` for a file without models.
-    pub(crate) fn set_models(&mut self, models: Option<Models>) {
-        self.models = models;
-        self.has_models = true;
-    }
-
-    pub(crate) fn add_segment(&mut self, header: SegmentHeader) -> Result<()> {
-        let raw_len = u64::from(header.raw_len);
-        if raw_len > self.header.size - self.raw_total {
-            return corrupt("segment sizes");
-        }
-        self.raw_total += raw_len;
-        Ok(())
-    }
-
-    pub(crate) fn is_complete(&self) -> bool {
-        self.raw_total == self.header.size
-    }
-
-    pub(crate) fn finish(&self) -> Result<()> {
-        if !self.has_models || !self.is_complete() {
-            return corrupt("incomplete file");
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

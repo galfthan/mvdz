@@ -447,15 +447,7 @@ var (
 // FORMAT.md 8 rule 4
 func (tally *streamTally) model(cost tableCost) *streamModel {
 	alphabetSize := tally.alphabetSize
-	contexts := tally.contexts()
-	ownContexts := tally.ownContexts(contexts, cost)
-
-	fallback := make([]uint32, alphabetSize)
-	for _, context := range contexts {
-		if _, isOwn := slices.BinarySearch(ownContexts, context); !isOwn {
-			addCounts(fallback, tally.counts(context))
-		}
-	}
+	ownContexts, fallback := tally.ownContexts(cost)
 	raw := make([]byte, 0, rawModelLen(len(ownContexts), alphabetSize))
 	raw = binary.LittleEndian.AppendUint32(raw, uint32(len(ownContexts)))
 	for _, context := range ownContexts {
@@ -471,7 +463,8 @@ func (tally *streamTally) model(cost tableCost) *streamModel {
 
 // ownContexts are those cheaper with a table of their own, or that the
 // fallback table cannot code, FORMAT.md 8 rule 4.
-func (tally *streamTally) ownContexts(contexts []uint16, cost tableCost) []uint16 {
+func (tally *streamTally) ownContexts(cost tableCost) ([]uint16, []uint32) {
+	contexts := tally.contexts()
 	alphabetSize := tally.alphabetSize
 	fallback := make([]uint32, alphabetSize)
 	for _, context := range contexts {
@@ -500,7 +493,7 @@ func (tally *streamTally) ownContexts(contexts []uint16, cost tableCost) []uint1
 		}
 		fallback = rebuiltFallback
 	}
-	return ownContexts
+	return ownContexts, fallback
 }
 
 // entropyBits is the size of the counted symbols coded with their own
