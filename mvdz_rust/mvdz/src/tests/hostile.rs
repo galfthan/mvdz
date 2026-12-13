@@ -174,7 +174,7 @@ fn mutations_agree() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A raw structural model; once built, every table takes a 16 KiB LUT.
+/// A raw structural model; once built, every table takes 1536 bytes.
 fn wide_model(table_count: u16) -> Vec<u8> {
     let mut state = 1u32;
     let mut next_quantized = || {
@@ -198,7 +198,7 @@ fn large_models_block() -> anyhow::Result<()> {
     let file = crate::encode(&several_segments(&demo), 1)?;
     let mut file_parts = parts(&file)?;
     assert!(!file_parts.models.is_empty());
-    let model = wide_model(512);
+    let model = wide_model(800);
     let raw_models: Vec<(usize, &[u8])> = (0..crate::streams::FIRST_NUMERIC_STREAM)
         .map(|stream| (stream, &model[..]))
         .collect();
@@ -206,8 +206,8 @@ fn large_models_block() -> anyhow::Result<()> {
     let read_models = |max_memory: u64| {
         crate::rans::read_models_block(&file_parts.models, 1, max_memory).map(|_| ())
     };
-    // the models: 17 x 513 LUTs of 16 KiB, over 128 MiB
-    let max_memory: u64 = 128 << 20;
+    // the models: 16 x 801 tables of 1536 bytes, over 16 MiB
+    let max_memory: u64 = 16 << 20;
     assert_eq!(
         read_models(max_memory).err(),
         Some(Error::MemoryLimit("models"))

@@ -84,7 +84,7 @@ In memory: a `read` that copies from a buffer, a `write` that appends to one.
 - The header's SHA-256 is not checked (FORMAT.md 10).
 - No global state: calls from several threads are independent.
 - Memory, all from `malloc`: the decoder tables, which `max_memory` limits, and at most
-  8 MiB of working memory. A 199.5 MB demo decodes in 8.3 MiB.
+  8 MiB of working memory. A 199.5 MB demo decodes in 6.5 MiB.
 
 ## Build and test
 

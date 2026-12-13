@@ -1,6 +1,6 @@
 # Benchmarks
 
-mvdz (format version 3) against rc.4 (`master`, format version 1) and general-purpose
+mvdz against 1.0.0-rc.4 (commit 0bc8817) and general-purpose
 compressors, with the Rust tool; then the Rust, Go and C implementations side by side.
 
 - Ratio: compressed size / raw `.mvd` size.
@@ -11,18 +11,17 @@ compressors, with the Rust tool; then the Rust, Go and C implementations side by
 
 | | |
 |---|---|
-| CPU | AMD Ryzen 5 5600X, 6 cores, 12 threads |
-| Memory | 62 GB |
+| CPU | Intel Xeon (Skylake), virtual machine, 4 cores |
+| Memory | 7.6 GB |
 | OS | Linux 7.0 |
-| Build | Rust 1.100, `cargo build --release`, baseline `x86-64`; Go 1.27; C: gcc 13.3 `-O2` |
-| Pinning | four physical cores, `taskset -c 2,3,4,5` |
-| Date | 2026-11-24 |
+| Build | Rust 1.100, `cargo build --release`, baseline `x86-64`; Go 1.27; C: gcc 15.2 `-O2` |
+| Pinning | none |
+| Date | 2026-12-13 |
 
-One process per file, files on tmpfs, the median of 5 rounds (3 for
-`scripts/bench_cli.sh`). An editor took about half a core during the runs (load 0.9 to
-1.7).
+One process per file, files on tmpfs, the median of 5 rounds, the configurations
+interleaved within a round. The machine was idle otherwise (load 0.1 before the runs).
 
-rc.4 is `master` at 0bc8817, measured in the same session with the same feature set:
+rc.4 was measured in the same session with the same feature set:
 normal level, `-s 256K` segments, the compress self-check, and `--trusted` (CRC checks
 only, as this version).
 
@@ -78,21 +77,21 @@ processes at once, one thread each):
 
 | decoder | size / raw | 1 process | batch of 4 |
 |---|---|---|---|
-| mvdz, `-j 1` | 0.15 | 96.5 | 156.1 |
-| mvdz, `-j 4` | 0.15 | 236.8 | 258.2 |
-| gzip -9 | 0.47 | 193.5 | 316.8 |
-| xz -9 | 0.36 | 56.1 | 100.5 |
-| zstd -19 | 0.42 | 508.4 | 782.6 |
+| mvdz, `-j 1` | 0.15 | 44.4 | 74.5 |
+| mvdz, `-j 4` | 0.15 | 99.8 | 129.3 |
+| gzip -9 | 0.47 | 113.7 | 207.5 |
+| xz -9 | 0.36 | 36.4 | 64.1 |
+| zstd -19 | 0.42 | 144.7 | 253.1 |
 
 Single demos by size. The 199.5 MB file is the 32 demos of sample40 joined; the 2.0 MB
 figures include starting the process.
 
 | | 2.0 MB | 14.2 MB | 199.5 MB |
 |---|---|---|---|
-| compress, `-j 1` | 29.5 | 33.5 | 35.7 |
-| compress, `-j 4` | 58.4 | 86.0 | 100.1 |
-| decompress, `-j 1` | 82.1 | 89.4 | 93.0 |
-| decompress, `-j 4` | 155.5 | 224.5 | 228.0 |
+| compress, `-j 1` | 9.3 | 11.0 | 12.4 |
+| compress, `-j 4` | 18.2 | 25.8 | 30.8 |
+| decompress, `-j 1` | 29.8 | 39.4 | 40.4 |
+| decompress, `-j 4` | 44.0 | 91.5 | 120.8 |
 
 ## Memory
 
@@ -100,12 +99,30 @@ The same three files:
 
 | | 2.0 MB | 14.2 MB | 199.5 MB |
 |---|---|---|---|
-| compress, `-j 1` | 10.0 | 15.8 | 37.9 |
-| compress, `-j 4` | 14.2 | 21.2 | 45.6 |
-| decompress, `-j 1` | 4.8 | 6.8 | 15.9 |
-| decompress, `-j 4` | 6.7 | 8.9 | 18.9 |
+| compress, `-j 1` | 8.9 | 13.4 | 30.6 |
+| compress, `-j 4` | 14.7 | 26.7 | 42.5 |
+| decompress, `-j 1` | 4.5 | 5.5 | 8.0 |
+| decompress, `-j 4` | 7.3 | 11.0 | 14.1 |
 
 The tool holds the models and the segments in flight, not the demo.
+
+## Segments at once
+
+Several threads take four segments each at once; one thread takes one. Against one
+segment for each thread, with 4 threads (seconds, MiB):
+
+| | | one each | four each | time | memory |
+|---|---|---|---|---|---|
+| Rust | compress, sample8 | 2.37, 19.8 | 2.10, 29.1 | -11 % | +47 % |
+| Rust | compress, 199.5 MB | 8.68, 34.0 | 6.49, 42.5 | -25 % | +25 % |
+| Rust | decompress, sample8 | 0.59, 8.0 | 0.56, 11.7 | -6 % | +46 % |
+| Rust | decompress, 199.5 MB | 2.19, 10.6 | 1.65, 14.1 | -25 % | +34 % |
+| Go | compress, sample8 | 3.73, 36.1 | 3.41, 68.1 | -9 % | +89 % |
+| Go | compress, 199.5 MB | 12.04, 50.6 | 10.81, 85.8 | -10 % | +70 % |
+| Go | decompress, sample8 | 1.05, 15.6 | 0.93, 27.9 | -12 % | +80 % |
+| Go | decompress, 199.5 MB | 3.54, 17.2 | 2.87, 30.5 | -19 % | +77 % |
+
+For sample8 the memory is that of the demo that takes the most.
 
 ## Against rc.4
 
@@ -116,56 +133,71 @@ Speed on sample8:
 
 | | rc.4 | **mvdz** | change |
 |---|---|---|---|
-| compress, `-j 1` | 28.6 | **35.7** | +25 % |
-| compress, `-j 4` | 48.1 | **79.1** | +64 % |
-| decompress, `-j 1` | 91.0 | **96.7** | +6 % |
-| decompress, `-j 4` | 189.8 | **229.0** | +21 % |
+| compress, `-j 1` | 9.5 | **12.4** | +30 % |
+| compress, `-j 4` | 15.3 | **25.3** | +66 % |
+| decompress, `-j 1` | 33.1 | **40.5** | +22 % |
+| decompress, `-j 4` | 68.7 | **95.7** | +39 % |
 
 Memory on the 14.2 MB demo:
 
 | | rc.4 | **mvdz** | change |
 |---|---|---|---|
-| compress, `-j 1` | 93.5 | **15.6** | -83 % |
-| compress, `-j 4` | 103.2 | **21.1** | -80 % |
-| decompress, `-j 1` | 22.4 | **6.9** | -69 % |
-| decompress, `-j 4` | 24.2 | **9.1** | -62 % |
+| compress, `-j 1` | 94.0 | **13.4** | -86 % |
+| compress, `-j 4` | 103.8 | **26.7** | -74 % |
+| decompress, `-j 1` | 23.2 | **5.5** | -76 % |
+| decompress, `-j 4` | 24.5 | **11.0** | -55 % |
 
 Memory on the 199.5 MB file:
 
 | | rc.4 | **mvdz** | change |
 |---|---|---|---|
-| compress, `-j 1` | 1,225.9 | **37.5** | -97 % |
-| compress, `-j 4` | 1,236.8 | **46.5** | -96 % |
-| decompress, `-j 1` | 236.7 | **16.0** | -93 % |
-| decompress, `-j 4` | 238.9 | **19.0** | -92 % |
+| compress, `-j 1` | 1,226.2 | **30.6** | -98 % |
+| compress, `-j 4` | 1,237.8 | **42.5** | -97 % |
+| decompress, `-j 1` | 237.3 | **8.0** | -97 % |
+| decompress, `-j 4` | 239.1 | **14.1** | -94 % |
 
 rc.4's memory grows with the demo; mvdz holds the models and the segments in flight.
 
 ## Implementations
 
-Rust (`mvdz`), Go (`Encoder`, `Reader`, file to file) and C (`mvdz_decode`, file
-to file, one thread). Speed on sample8; memory on the 14.2 MB
-demo. The Go and Rust encoders write the same bytes.
+Rust (`mvdz`), Go (`Encoder`, `Reader`, file to file) and C (`mvdz_bench`, file
+to file, one thread). The Go and Rust encoders write the same bytes.
 
-Speed:
-
-| | Rust | Go | C |
-|---|---|---|---|
-| compress, 1 thread | 36.1 | 19.9 | - |
-| compress, 4 threads | 77.7 | 44.4 | - |
-| decompress, 1 thread | 95.4 | 61.9 | 95.4 |
-| decompress, 4 threads | 211.9 | 138.2 | - |
-
-The C figure is from a later run, in which Rust did 98.6.
-
-Memory:
+Seconds for sample8 (53.2 MB), one process per demo:
 
 | | Rust | Go | C |
 |---|---|---|---|
-| compress, 1 thread | 15.8 | 27.2 | - |
-| compress, 4 threads | 20.4 | 40.9 | - |
-| decompress, 1 thread | 6.9 | 12.9 | 4.0 |
-| decompress, 4 threads | 9.1 | 19.0 | - |
+| compress, 1 thread | 4.30 | 7.56 | - |
+| compress, 4 threads | 2.10 | 3.41 | - |
+| decompress, 1 thread | 1.31 | 2.18 | 1.50 |
+| decompress, 4 threads | 0.56 | 0.93 | - |
+
+Speed, the same runs:
+
+| | Rust | Go | C |
+|---|---|---|---|
+| compress, 1 thread | 12.4 | 7.0 | - |
+| compress, 4 threads | 25.3 | 15.6 | - |
+| decompress, 1 thread | 40.5 | 24.3 | 35.4 |
+| decompress, 4 threads | 95.7 | 57.4 | - |
+
+Memory on the 14.2 MB demo:
+
+| | Rust | Go | C |
+|---|---|---|---|
+| compress, 1 thread | 13.4 | 21.3 | - |
+| compress, 4 threads | 26.7 | 67.1 | - |
+| decompress, 1 thread | 5.5 | 10.5 | 3.9 |
+| decompress, 4 threads | 11.0 | 23.7 | - |
+
+Memory on the 199.5 MB file:
+
+| | Rust | Go | C |
+|---|---|---|---|
+| compress, 1 thread | 30.6 | 39.5 | - |
+| compress, 4 threads | 42.5 | 85.8 | - |
+| decompress, 1 thread | 8.0 | 12.7 | 6.5 |
+| decompress, 4 threads | 14.1 | 30.5 | - |
 
 ## Reproducing
 

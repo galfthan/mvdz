@@ -42,7 +42,8 @@ output, as is -o. compress takes a raw demo: input that is not an MVD demo
 is refused, and a .mvd.gz is to be decompressed first
 (gzip -dc game.mvd.gz | mvdz compress - game.mvdz). Compression has no
 settings: the demo is cut into independently decodable segments of 256 KiB.
-Both work on up to -j segments at once. -j is 0 to 255, at most the logical
+Both work on segments with up to -j threads, four segments for each of
+several threads at once. -j is 0 to 255, at most the logical
 cores; 0 (the default) is all of them. -M is the memory to stay within for
 each file, approximately: fewer segments are worked on at once, never fewer
 than one. Without -M, decompress stays within 64 MiB and compress has no

@@ -51,7 +51,7 @@ impl Encoder {
         Self::default()
     }
 
-    /// Segments coded at once; capped at the logical cores, 0, the default, is all of them.
+    /// Threads that code segments; capped at the logical cores, 0, the default, is all of them.
     #[must_use]
     pub fn max_threads(mut self, max_threads: u8) -> Self {
         self.threads = thread_count(max_threads);
