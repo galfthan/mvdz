@@ -129,8 +129,7 @@ body := meta | n u32 | n x { id u32 | raw_len u32 | len u32 | stream[len] }
   stored as it is. Every other model of the block is coded with it.
 * `n >= 1`. Each `id` is a structural or numeric stream id (3.2), the ids
   strictly increasing.
-* `stream` is a structural stream body (section 6.1; `extra` must be
-  empty). Under the meta model it decodes to exactly `raw_len` bytes, each
+* `stream` is a structural stream body (section 6.1). Under the meta model it decodes to exactly `raw_len` bytes, each
   under the context "the byte before it" (0 for the first), and must then
   be complete (section 6.5). The bytes are the raw model (section 6.2) of
   stream `id`, with the alphabet of its kind: 256 for a structural stream,
@@ -202,13 +201,12 @@ coded := fte u32 | mvd1 u32 | n u32
 * `fte`, `mvd1`: the protocol extension state at the segment start (4.1).
 * `n`: `n = 0` is a stored segment (below). Each entry has `id = entry & 511` and `len = entry >> 9`.
   * `id`: a structural, numeric or blob stream id (3.2), the ids strictly
-    increasing: so `n` is at most 303;
+    increasing: so `n` is at most 298;
   * `len`: for a structural or numeric stream the length of its body;
     for a blob stream the number of its bytes. A blob stream has no body.
 * The stream bodies fill `coded` exactly to its end.
 * **Stream bodies**: one per structural or numeric entry, coded with the
-  model of its id from the models block (2.2): `rans_len u32 | rans | extra`
-  (section 6.1).
+  model of its id from the models block (2.2), section 6.1.
 * **Blob bytes**: the blob streams' `len` fields sum to `blob_total`, at most
   `2 * raw_len`. The blob tokens (section 6.6) give that many bytes; the
   blob streams take them in id order, `len` bytes each.
@@ -235,7 +233,7 @@ Three kinds of stream, one id range each:
 * **Blob** streams (ids 26-302) are byte arrays the walker consumes in
   order. They have no body: their bytes come from the blob tokens.
 
-An id of 303 or above is an error.
+An id of 298 or above is an error.
 
 | id | name | kind | content |
 |---|---|---|---|
@@ -253,7 +251,7 @@ An id of 303 or above is an error.
 | 11 | `SOUND_CHANNEL` | structural | sound channel word (2 symbols) |
 | 12 | `SOUND_NUMBER` | structural | sound number |
 | 13 | `TEMP_ENTITY_TYPE` | structural | temp-entity type |
-| 14 | `USERCMD` | structural | usercmd blocks: every field but the angles on the grid (4.11) |
+| 14 | `USERCMD` | structural | usercmd blocks: every field but the angles (4.11) |
 | 15 | `LZ_LITERAL` | structural | literal bytes of the blob tokens (6.6) |
 | 16 | `PLAYER_ORIGIN` | numeric | player origin, 16-bit coordinates |
 | 17 | `PLAYER_ANGLE` | numeric | player angles (16-bit) |
@@ -266,27 +264,22 @@ An id of 303 or above is an error.
 | 24 | `LZ_LENGTH` | numeric | match lengths of the blob tokens, 0 for a literal (6.6) |
 | 25 | `LZ_DISTANCE` | numeric | match distances of the blob tokens (6.6) |
 | 26 | `MASK` | blob | dem_multiple mask (4 bytes) |
-| 27 | `HIDDEN_TAG` | blob | hidden-block tag (0 escape, 1 block, 2 end) |
-| 28 | `HIDDEN_LENGTH` | blob | hidden-block length (4 bytes) |
-| 29 | `HIDDEN_TYPE` | blob | hidden-block type (2 bytes) |
-| 30 | `PLAYER_NUMBER` | blob | playerinfo player number |
-| 31 | `PLAYER_MODEL` | blob | playerinfo model |
-| 32 | `PLAYER_SKIN` | blob | playerinfo skin |
-| 33 | `PLAYER_EFFECTS` | blob | playerinfo effects |
-| 34 | `ENTITY_HEADER` | blob | delta packet-entities "from" byte |
-| 35 | `ENTITY_GAP` | blob | gap to the next entity number (1 to 512): a byte, 255 then u16le past 254; 0 ends the packet (4.8) |
-| 36 | `ENTITY_MODEL` | blob | modelindex (1 or 2 bytes) |
-| 37 | `ENTITY_FRAME` | blob | frame |
-| 38 | `ENTITY_MISC` | blob | colormap, skin, effects, FTE trans/scale/fatness/colormod |
-| 39 | `SOUND_MISC` | blob | sound volume, attenuation |
-| 40 | `TEMP_ENTITY_MISC` | blob | temp-entity entity (2 bytes) or count (1 byte) |
-| 41 | `RAW` | blob | escaped payload bytes |
-| 42 | `TAIL` | blob | unframed bytes at the end of the segment |
-| 43 | `SET` | blob | dem_set bodies (8 bytes each) |
-| 44 | `HIDDEN_MISC` | blob | hidden-block bodies other than usercmd blocks (4.11) |
-| 45 | `SOUND_FLOAT` | blob | sound origins with float coordinates (12 bytes) |
-| 46 | `TEMP_ENTITY_FLOAT` | blob | temp-entity origins with float coordinates |
-| 47 + c | `GENERIC` + c | blob | body of every other svc command c (including 11, serverdata) |
+| 27 | `PLAYER_NUMBER` | blob | playerinfo player number |
+| 28 | `PLAYER_MISC` | blob | playerinfo model, skin, effects |
+| 29 | `ENTITY_HEADER` | blob | delta packet-entities "from" byte |
+| 30 | `ENTITY_GAP` | blob | gap to the next entity number (1 to 512): a byte, 255 then u16le past 254; 0 ends the packet (4.8) |
+| 31 | `ENTITY_MODEL` | blob | modelindex (1 or 2 bytes) |
+| 32 | `ENTITY_FRAME` | blob | frame |
+| 33 | `ENTITY_MISC` | blob | colormap, skin, effects, FTE trans/scale/fatness/colormod |
+| 34 | `SOUND_MISC` | blob | sound volume, attenuation |
+| 35 | `TEMP_ENTITY_MISC` | blob | temp-entity entity (2 bytes) or count (1 byte) |
+| 36 | `RAW` | blob | escaped payload bytes |
+| 37 | `TAIL` | blob | unframed bytes at the end of the segment |
+| 38 | `SET` | blob | dem_set bodies (8 bytes each) |
+| 39 | `HIDDEN_MISC` | blob | hidden blocks other than usercmd blocks on the grid (4.11) |
+| 40 | `SOUND_FLOAT` | blob | sound origins with float coordinates (12 bytes) |
+| 41 | `TEMP_ENTITY_FLOAT` | blob | temp-entity origins with float coordinates |
+| 42 + c | `GENERIC` + c | blob | body of every other svc command c (including 11, serverdata) |
 
 ### 3.3 Decoding a segment (`decode.rs:decode_segment`, `segment.rs:decode_transform`)
 
@@ -296,11 +289,10 @@ An id of 303 or above is an error.
 3. Construct a rANS decoder for every structural and numeric stream in the
    table, with its model from the models block.
 4. Expand the blob tokens (section 6.6) to `blob_total` bytes and split
-   them among the blob streams in id order. Afterwards streams 24 and
-   25 must be complete.
+   them among the blob streams in id order.
 5. **Walk** (sections 4 and 5), producing every byte of the segment.
-   Afterwards every structural and numeric stream (stream 15 included)
-   must be complete (section 6.5), and every blob stream must be consumed
+   Afterwards every structural and numeric stream (streams 15, 24 and 25
+   included) must be complete (section 6.5), and every blob stream must be consumed
    exactly.
 6. Check `crc32(output) == crc32` of the segment fields.
 
@@ -430,7 +422,7 @@ Fresh for every segment; zero unless noted:
 | `previous_temp_entity` | u8 | 0 | per segment |
 | `players[256]` | {flags u16, frame u8, frame_age u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
 | `usercmd_previous_players[2]` | u8 | 0 | per segment |
-| `usercmds[256]` | {drop, msec, grid, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
+| `usercmds[256]` | {drop, msec, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
 | `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
 | `stats[32][256]` | u8 | 0 | per (target, stat index) |
 | `temp_entity_last[3]` | u16 | 0 | the latest temp-entity point, section 5.6 |
@@ -466,7 +458,7 @@ Frame types (`ty & 7`): `DEM_READ` 1, `DEM_SET` 2, `DEM_MULTIPLE` 3,
 before it is updated; TIME's uses the previous frame's time byte.
 
 `length_prefixed(ty, hidden)`: `offset = p`; `p += 4`; error (stop) if
-`p > raw_len`; then `hidden ? hidden_payload() : payload(ty)`; then write
+`p > raw_len`; then `payload(ty, hidden)` (4.5); then write
 `n = p - offset - 4` as u32le at `output[offset..offset+4]`.
 
 ### 4.5 Payload command loop (`SegmentWalker::payload`)
@@ -474,7 +466,7 @@ before it is updated; TIME's uses the previous frame's time byte.
 ```
 previous_command = 0
 stat_previous_index = 255
-ti = ty & 7
+ti = hidden ? 7 : ty & 7           // no frame has type 7
 first = first_command_by_type[ti]
 first_command_by_type[ti] = 255
 for index = 0, 1, 2, ...:
@@ -484,18 +476,19 @@ for index = 0, 1, 2, ...:
     c = symbol(COMMAND, ctx)
     if c == 255: return                // end of payload
     if c == 0:   escape()              // raw bytes; the loop goes on
+    elif hidden: hidden_block(c)       // 4.11
     else:        write c at output[p]; p += 1; command(c)
     previous_command = c
 ```
 
-The COMMAND symbol 255 and 0 are not written. An escape counts as a command,
+The COMMAND symbol 255 and 0 are not written, nor is any symbol of a hidden payload. An escape counts as a command,
 0. After a payload with at least one command `first_command_by_type[ti]` holds
 its first command; after an empty one (an immediate 255) it holds 255.
 
 Payload contexts have nonzero `ti` in bits 13-15. Length contexts have zeros there.
 `escape()` is `copy_command_body(RAW, 0)` (4.2), including in hidden payloads.
 
-A payload ends at COMMAND 255 only (a hidden payload at tag 2, 4.11): a decoder
+A payload ends at COMMAND 255 only: a decoder
 reads on after an escape. The reference encoder escapes to the end of the
 payload, since it cannot size what it does not walk, and then codes the end.
 An encoder that can size such a command may escape it alone; the commands
@@ -525,9 +518,9 @@ flags = player_info_flags(ps.flags)
 frame = code_symbol_residual(PLAYER_FRAME, ps.frame | (flags & (DF_DEAD | DF_GIB)) | ps.frame_age << 10, ps.frame)
 ps.frame_age = frame == ps.frame ? min(ps.frame_age + 1, 15) : 0
 player_origins_and_angles(ps, flags)                     // sections 5.3 and 5.4
-if flags & DF_MODEL:    code_blob_byte(PLAYER_MODEL)
-if flags & DF_SKIN_NUM: code_blob_byte(PLAYER_SKIN)
-if flags & DF_EFFECTS:  code_blob_byte(PLAYER_EFFECTS)
+if flags & DF_MODEL:    code_blob_byte(PLAYER_MISC)
+if flags & DF_SKIN_NUM: code_blob_byte(PLAYER_MISC)
+if flags & DF_EFFECTS:  code_blob_byte(PLAYER_MISC)
 if flags & DF_WEAPON_FRAME: ps.weapon_frame = code_symbol_residual(PLAYER_WEAPON_FRAME, ps.weapon_frame, ps.weapon_frame)
 ps.flags = flags; ps.frame = frame
 ```
@@ -595,11 +588,11 @@ for i in 0..3 over (U_ORIGIN_1, U_ANGLE_1), (U_ORIGIN_2, U_ANGLE_2), (U_ORIGIN_3
     entity_origin(es, i, bits & origin_i)                            // section 5.5
     if bits & angle_i:
         if protocol.has_fte_float_coords:
-            code_symbol(ENTITY_ANGLE, 3 | (model << 6))
-            code_symbol(ENTITY_ANGLE, 3 | (model << 6) | (1 << 14))
+            code_symbol(ENTITY_ANGLE, 3 | (model << 7))
+            code_symbol(ENTITY_ANGLE, 3 | (model << 7) | (1 << 15))
         else:
-            q = min(byte_residual_bucket(es.angle_residuals[i]), 15)
-            v = code_symbol_residual(ENTITY_ANGLE, i | (q << 2) | (model << 6), es.angles[i])
+            q = byte_residual_bucket(es.angle_residuals[i])        // at most 16
+            v = code_symbol_residual(ENTITY_ANGLE, i | (q << 2) | (model << 7), es.angles[i])
             es.angle_residuals[i] = v - es.angles[i] (mod 256); es.angles[i] = v
 if more & U_FTE_TRANS and protocol.fte & FTE_PEXT_TRANS:          code_blob_byte(ENTITY_MISC)
 if more & U_FTE_SCALE:                                         code_blob_byte(ENTITY_MISC)
@@ -656,32 +649,29 @@ else:
     temp_entity_point(t)                                         // section 5.6
 ```
 
-### 4.11 Hidden payloads (`SegmentWalker::hidden_payload`)
+### 4.11 Hidden payloads (`SegmentWalker::hidden_block`)
 
 A `DEM_MULTIPLE` frame with mask 0 carries blocks `[u32 len][u16 type][len
-bytes]`:
+bytes]`. The payload loop (4.5) reads one COMMAND symbol per block:
 
 ```
-loop:
-    if error: return
-    tag = blob_byte(HIDDEN_TAG)
-    if tag == 0: escape(); continue
-    if tag == 2: return
-    if tag != 1: error; return
-    len  = code_blob_bytes(HIDDEN_LENGTH, 4)
-    type = code_blob_bytes(HIDDEN_TYPE, 2)
-    if type == MVD_HIDDEN_USERCMD (1) and len == 23: usercmd()
-    else:                                            copy_blob(HIDDEN_MISC, len)
+hidden_block(c):
+    if c == 2:                                   // a usercmd block
+        write 23 as u32le, MVD_HIDDEN_USERCMD (1) as u16le; p += 6
+        usercmd()
+    else:                                        // the block as it is
+        len = code_blob_bytes(HIDDEN_MISC, 4)
+        copy_blob(HIDDEN_MISC, 2)                // the type
+        copy_blob(HIDDEN_MISC, len)
 ```
 
 **usercmd blocks** (`SegmentWalker::usercmd`). mvdsv writes one hidden block of
 type 1 per player input when usercmd recording is on (`sv_user.c`
 `SV_DebugClientCommand`), 23 bytes: player u8, dropnum u8, msec u8, pitch,
 yaw and roll as f32le, forward, side and up moves as i16le, buttons u8,
-impulse u8. Every block of type 1 and length 23 is coded so, field by field
-into stream `USERCMD`, whatever its bytes; its angles on the 360/65536 grid are
-numeric fields (section 5.6, stream `USERCMD_ANGLE`). The context's kind is in
-bits 12-15:
+impulse u8. Symbol 2 codes such a block field by field into stream `USERCMD`;
+its angles, all on the 360/65536 grid, are numeric fields (section 5.6, stream
+`USERCMD_ANGLE`). The context's kind is in bits 12-15:
 
 ```
 usercmd():
@@ -691,12 +681,7 @@ usercmd():
     s = usercmds[player]
     s.drop = code_symbol(USERCMD, (1 << 12) | s.drop)
     s.msec = code_symbol(USERCMD, (2 << 12) | s.msec)
-    grid = symbol(USERCMD, (3 << 12) | s.grid)                           // not written
-    if grid > 7: error; return
-    s.grid = grid
-    for a in 0..3:
-        if grid & (1 << a): usercmd_grid_angle(a, s.angles[a])                 // section 5.6
-        else: for k in 0..4: code_symbol(USERCMD, (4 << 12) | (a << 2) | k)
+    for a in 0..3: usercmd_grid_angle(a, s.angles[a])                          // section 5.6
     for m in 0..3:
         low = code_symbol(USERCMD, (5 << 12) | (m << 8) | (s.moves[m] & 0xff))
         high = code_symbol(USERCMD, (6 << 12) | (m << 8) | low)
@@ -706,14 +691,14 @@ usercmd():
     usercmds[player] = s
 ```
 
-`grid` bit `a` says angle `a` is on the grid: there is an integer `n` in
--32768..32767 with `grid_to_f32_bits(n as u16)` (5.6) equal to the four bytes
-of the angle as a u32le. The client sends its angles as 16-bit values and the
-server stores exactly that value times 360/65536, so in practice every angle is on
-the grid; -0.0, NaN, +180.0 and anything else are not, and are kept as their
-four bytes. A type-1 block of another length goes to `HIDDEN_MISC` like every
-other block. A segment without usercmd blocks has neither `USERCMD` nor
-`USERCMD_ANGLE` in its table.
+An angle is on the grid if there is an integer `n` in -32768..32767 with
+`grid_to_f32_bits(n as u16)` (5.6) equal to the four bytes of the angle as a
+u32le. The client sends its angles as 16-bit values and the server stores
+exactly that value times 360/65536, so in practice every angle is on the
+grid; -0.0, NaN, +180.0 and anything else are not. A block with an angle off
+the grid, or of another length or type, is copied as it is. A segment
+without usercmd blocks on the grid has neither `USERCMD` nor `USERCMD_ANGLE`
+in its table.
 
 ## 5. Numeric fields (`numeric.rs`, `walker.rs`)
 
@@ -866,9 +851,7 @@ Entity origins use no time.
 ### 5.6 Usercmd angles (23), sounds (19), temp entities (20)
 
 **Usercmd angles, stream 23** (`SegmentIo::usercmd_grid_angle`). Called
-by `usercmd` (4.11) for an angle on the grid, with `s =
-usercmds[player].angles[a]`; the track of an angle off the grid is not
-touched.
+by `usercmd` (4.11), with `s = usercmds[player].angles[a]`.
 
 ```
 usercmd_grid_angle(a, s):
@@ -929,13 +912,9 @@ body of their own: their bytes are coded as tokens on three of these streams
 
 ### 6.1 Stream body
 
-```
-rans_len u32 | rans[rans_len] | extra (rest of the body)
-```
-
-`rans` is the rANS stream (section 6.4). `extra` holds the mantissa
-bits of a numeric stream (section 6.4); for a structural stream it must be empty
-(`rans.rs:unpack`, `StreamDecoder::is_done`).
+A stream body is the words of one rANS stream (section 6.4), u16le each. The
+mantissa bits of a numeric stream are in the same words
+(`rans.rs:StreamDecoder::new`).
 
 ### 6.2 Model (`rans.rs:read_model_header`, `read_model`)
 
@@ -996,7 +975,7 @@ only symbol of a table has `frequency` 4096.
 
 ### 6.4 Symbol decode (`rans.rs:DecoderModel::decode`, `RansDecoder`)
 
-State: `x` u32 and a word cursor over `rans`.
+State: `x` u32 and a word cursor over the body.
 
 ```
 init: high = word(); low = word(); x = (high << 16) | low; error if x < 2^16
@@ -1024,15 +1003,24 @@ f)`; the symbol is the bucket `b`, 0 to 64. Then
 
 ```
 n = (b + 1) / 2                         // bit length of |v|
-m = ((n > 0 ? 1 : 0) << max(n - 1, 0)) | bits.read(max(n - 1, 0))     // u32
+m = ((n > 0 ? 1 : 0) << max(n - 1, 0)) | mantissa(max(n - 1, 0))      // u32
 v = (b is even) ? (m as i32).wrapping_neg() : m as i32                  // b = 0 gives 0
 ```
 
-`bits` reads `extra` as an LSB-first bit stream (bit `k` of the stream is
-bit `k % 8` of byte `k / 8`); a bit past the end is an over-read
-(section 1). `read(n)` reads `n` bits, the first one read being bit 0 of the
-result; `read(0) = 0`. Buckets 63 and 64 (n = 32) give `m` up to 2^32 - 1;
-`m` is reinterpreted as i32 before the sign, and the negation wraps.
+The mantissa bits come from the state (`RansDecoder::bits`):
+
+```
+mantissa(k):                            // k <= 31
+    if k <= 16: return bits(k)
+    low = bits(16); return low | bits(k - 16) << 16
+bits(k):                                // k <= 16; bits(0) = 0 and changes nothing
+    v = x & (2^k - 1); x >>= k
+    if x < 2^16: x = (x << 16) | word()
+    return v
+```
+
+Buckets 63 and 64 (n = 32) give `m` up to 2^32 - 1; `m` is reinterpreted as
+i32 before the sign, and the negation wraps.
 
 `numeric_context(stream, f)` uses `c(v, m) = min(v, m)`.
 
@@ -1046,11 +1034,9 @@ result; `read(0) = 0`. Buckets 63 and 64 (n = 32) give `m` up to 2^32 - 1;
 ### 6.5 End of a stream
 
 A structural or numeric stream is complete only if the state is back at
-2^16 and every word of `rans` was read (the word cursor equals `rans_len`,
-which is therefore even and at least 4). A numeric stream's mantissa bits
-must also end within the last byte of `extra`:
-`ceil(bits_read / 8) == len(extra)`, at most 7 padding bits
-(`StreamDecoder::is_done`, `BitReader::is_done`).
+2^16 and every word of its body was read: the word cursor equals the length
+of the body, which is therefore even and at least 4
+(`StreamDecoder::is_done`).
 An incomplete stream is an error. No stream stores how many symbols it
 holds: the walk decides how many it reads.
 
@@ -1084,9 +1070,8 @@ while len(out) < blob_total:
 ```
 
 `value` decodes a numeric value (section 6.4) and `symbol` a structural symbol;
-an absent stream is an error. Afterwards
-streams 24 and 25 must be complete (section 6.5), and stream 15 once the
-walk is done (section 3.3). With `blob_total = 0` no token is read. A
+an absent stream is an error. The three
+streams must be complete (section 6.5) once the walk is done (section 3.3). With `blob_total = 0` no token is read. A
 decoder accepts any tokens that follow these rules; the tokens an encoder
 writes are in section 8.
 
@@ -1374,9 +1359,10 @@ its blob parser (rule 10) on its own.
     * **Temp entity** (section 4.10): a payload with a type the row of 23 does not size is
       escaped, so the last branch of section 4.10 sees only types 0, 1, 3, 4, 7, 8, 10, 11
       and 13.
-    * **Hidden payload** (section 4.11): tag 2 at the end of the payload; tag 0 (an escape
-      of the rest, then tag 2) when fewer than 6 bytes remain or the block length is 0 or
-      runs past the payload. The grid bits of a usercmd block are `math.rs:grid_from_f32_bits`.
+    * **Hidden payload** (section 4.11): 255 at the end of the payload; 0 (an escape of
+      the rest, then 255) when fewer than 6 bytes remain or the block length is 0 or runs
+      past the payload; 2 for a block of length 23 and type 1 whose three angles are on
+      the grid (`math.rs:grid_from_f32_bits`); else 1.
 13. **Residuals** (section 5): `(v - pred) as i16 as i32` for a 16-bit field of value `v`,
     `(v - pred) as i32` for a 32-bit field, and `(g - pred) as i16 as i32` for a usercmd
     angle of grid value `g` (`math.rs:grid_from_f32_bits`). Appendix A has their buckets and
@@ -1450,7 +1436,8 @@ order (u16le each), the fallback table and the own tables in the order of their 
 one byte per symbol: its quantized count.
 
 **rANS encoder** (`rans.rs:rans_encode`): state `x = 2^16`. Encode the symbols in
-reverse order: with `frequency`, `cumulative` of the symbol in its table: if
+reverse order, the mantissa bits of a numeric value before its bucket: with `frequency`,
+`cumulative` of the symbol in its table: if
 `x >= ((2^16 >> 12) << 16) * frequency` (compared in 64 bits: the product is 2^32 for
 `frequency` 4096), emit the word `x & 0xFFFF` and `x >>= 16`; then
 `x = ((x / frequency) << 12) + x % frequency + cumulative`. Finally emit `x & 0xFFFF` then
@@ -1459,7 +1446,9 @@ reverse order: with `frequency`, `cumulative` of the symbol in its table: if
 leaves `x` as it is and may be skipped; with no other symbol the body is the 4 bytes of
 the state 2^16.
 
-**Mantissa bits** (`math.rs:bucket`, `BitWriter`): for a value v != 0, `n = bitlen(|v|)`,
-bucket `2n - 1 + (v < 0)`, and the `n - 1` bits of `|v|` below its leading one, appended
-least significant first to the bit stream; v = 0 is bucket 0 with no bits. The last byte
-is padded with zero bits.
+**Mantissa bits** (`math.rs:bucket`, `RansEncoder::push_bits`): for a value v != 0,
+`n = bitlen(|v|)`, bucket `2n - 1 + (v < 0)`, and the `k = n - 1` bits `m` of `|v|` below
+its leading one; v = 0 is bucket 0 with no bits. In the reverse order of the encoder:
+`push_bits(m >> 16, k - 16)` if `k > 16`, then `push_bits(m & 0xFFFF, min(k, 16))`, then
+the bucket. `push_bits(v, k)`: if `x >= 2^(32 - k)` (in 64 bits) emit the word
+`x & 0xFFFF` and `x >>= 16`; then `x = (x << k) | v`.

@@ -544,70 +544,17 @@ func streamAlphabetSize(stream int) int {
 	return structuralAlphabetSize
 }
 
-// bitWriter writes mantissa bits, FORMAT.md Appendix A: least significant
-// bit first, the last byte padded with zeros.
-type bitWriter struct {
-	data     []byte
-	bitCount int
-}
-
-func (writer *bitWriter) write(value uint32, count int) {
-	for index := range count {
-		if writer.bitCount%8 == 0 {
-			writer.data = append(writer.data, 0)
-		}
-		bit := uint8(value>>index) & 1
-		writer.data[len(writer.data)-1] |= bit << (writer.bitCount % 8)
-		writer.bitCount++
-	}
-}
-
-// bitReader reads mantissa bits, FORMAT.md 6.4: least significant bit
-// first, zeros past the end.
-type bitReader struct {
-	data     []byte
-	position int
-}
-
-func (reader *bitReader) read(count int) uint32 {
-	var value uint32
-	for index := range count {
-		byteIndex := reader.position / 8
-		if byteIndex < len(reader.data) {
-			bit := reader.data[byteIndex] >> (reader.position % 8) & 1
-			value |= uint32(bit) << index
-		}
-		reader.position++
-	}
-	return value
-}
-
-// FORMAT.md 6.5: the bits end within the last byte.
-func (reader *bitReader) isDone() bool {
-	return (reader.position+7)/8 == len(reader.data)
-}
-
 // streamDecoder decodes one structural or numeric stream of a segment,
 // FORMAT.md 6.1, 6.4 and 6.5.
 type streamDecoder struct {
 	model        *decoderModel
-	rans         []byte
+	body         []byte
 	wordPosition int
 	state        uint32
-	mantissas    bitReader
 }
 
 func newStreamDecoder(model *decoderModel, body []byte) (*streamDecoder, error) {
-	fields := byteCursor{data: body}
-	rans := fields.readBytes(fields.readUint32())
-	if fields.isShort {
-		return nil, corrupt("rans stream")
-	}
-	decoder := &streamDecoder{
-		model:     model,
-		rans:      rans,
-		mantissas: bitReader{data: body[fields.position:]},
-	}
+	decoder := &streamDecoder{model: model, body: body}
 	high := decoder.word()
 	decoder.state = high<<16 | decoder.word()
 	if decoder.state < ransLowerBound {
@@ -642,7 +589,7 @@ func (decoder *streamDecoder) symbol(context uint16) (uint8, bool) {
 }
 
 // value is the next residual of a numeric stream: a bucket symbol, then
-// the mantissa bits below the leading one.
+// the mantissa bits below the leading one, the low 16 first.
 func (decoder *streamDecoder) value(context uint16) (int32, bool) {
 	bucket, isDecoded := decoder.symbol(context)
 	if !isDecoded {
@@ -652,7 +599,12 @@ func (decoder *streamDecoder) value(context uint16) (int32, bool) {
 	if bitLen == 0 {
 		return 0, true
 	}
-	magnitude := uint32(1)<<(bitLen-1) | decoder.mantissas.read(bitLen-1)
+	bitCount := bitLen - 1
+	mantissa := decoder.bits(min(bitCount, 16))
+	if bitCount > 16 {
+		mantissa |= decoder.bits(bitCount-16) << 16
+	}
+	magnitude := uint32(1)<<bitCount | mantissa
 	if bucket%2 == 0 {
 		return -int32(magnitude), true
 	}
@@ -660,15 +612,23 @@ func (decoder *streamDecoder) value(context uint16) (int32, bool) {
 }
 
 func (decoder *streamDecoder) isDone() bool {
-	return decoder.state == ransLowerBound &&
-		decoder.wordPosition == len(decoder.rans) &&
-		decoder.mantissas.isDone()
+	return decoder.state == ransLowerBound && decoder.wordPosition == len(decoder.body)
+}
+
+// bits is bitCount raw bits, at most 16; bitCount 0 leaves the state as it is.
+func (decoder *streamDecoder) bits(bitCount int) uint32 {
+	value := decoder.state & (1<<bitCount - 1)
+	decoder.state >>= bitCount
+	if decoder.state < ransLowerBound {
+		decoder.state = decoder.state<<16 | decoder.word()
+	}
+	return value
 }
 
 func (decoder *streamDecoder) word() uint32 {
 	var word uint16
-	if decoder.wordPosition+2 <= len(decoder.rans) {
-		word = binary.LittleEndian.Uint16(decoder.rans[decoder.wordPosition:])
+	if decoder.wordPosition+2 <= len(decoder.body) {
+		word = binary.LittleEndian.Uint16(decoder.body[decoder.wordPosition:])
 	}
 	decoder.wordPosition += 2
 	return uint32(word)
@@ -679,9 +639,27 @@ func (decoder *streamDecoder) word() uint32 {
 func encodeStream(model *streamModel, values []codedValue, isNumeric bool) ([]byte, bool) {
 	state := uint32(ransLowerBound)
 	var reversedWords []uint16
+	// pushBits is bitCount raw bits, at most 16: a symbol of a uniform table.
+	pushBits := func(value uint32, bitCount int) {
+		if uint64(state) >= 1<<(32-bitCount) {
+			reversedWords = append(reversedWords, uint16(state))
+			state >>= 16
+		}
+		state = state<<bitCount | value
+	}
 	for index := len(values) - 1; index >= 0; index-- {
 		symbol := uint8(values[index].value)
 		if isNumeric {
+			magnitude := uint32(values[index].value)
+			if values[index].value < 0 {
+				magnitude = -magnitude
+			}
+			bitCount := max(bits.Len32(magnitude)-1, 0)
+			mantissa := magnitude & (1<<bitCount - 1)
+			if bitCount > 16 {
+				pushBits(mantissa>>16, bitCount-16)
+			}
+			pushBits(mantissa&0xffff, min(bitCount, 16))
 			symbol = uint8(residualBucket(values[index].value))
 		}
 		table := model.table(values[index].context)
@@ -697,20 +675,9 @@ func encodeStream(model *streamModel, values []codedValue, isNumeric bool) ([]by
 	}
 	reversedWords = append(reversedWords, uint16(state), uint16(state>>16))
 
-	var mantissas bitWriter
-	if isNumeric {
-		for _, coded := range values {
-			magnitude := uint32(coded.value)
-			if coded.value < 0 {
-				magnitude = -magnitude
-			}
-			mantissas.write(magnitude, max(bits.Len32(magnitude)-1, 0))
-		}
-	}
-
-	body := binary.LittleEndian.AppendUint32(nil, uint32(2*len(reversedWords)))
+	body := make([]byte, 0, 2*len(reversedWords))
 	for _, word := range slices.Backward(reversedWords) {
 		body = binary.LittleEndian.AppendUint16(body, word)
 	}
-	return append(body, mantissas.data...), true
+	return body, true
 }

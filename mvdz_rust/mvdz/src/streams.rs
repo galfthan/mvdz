@@ -38,28 +38,23 @@ pub(crate) const LZ_DISTANCE: usize = 25;
 
 pub(crate) const FIRST_BLOB_STREAM: usize = 26;
 pub(crate) const MASK: usize = 26;
-pub(crate) const HIDDEN_TAG: usize = 27;
-pub(crate) const HIDDEN_LENGTH: usize = 28;
-pub(crate) const HIDDEN_TYPE: usize = 29;
-pub(crate) const PLAYER_NUMBER: usize = 30;
-pub(crate) const PLAYER_MODEL: usize = 31;
-pub(crate) const PLAYER_SKIN: usize = 32;
-pub(crate) const PLAYER_EFFECTS: usize = 33;
-pub(crate) const ENTITY_HEADER: usize = 34;
-pub(crate) const ENTITY_GAP: usize = 35;
-pub(crate) const ENTITY_MODEL: usize = 36;
-pub(crate) const ENTITY_FRAME: usize = 37;
-pub(crate) const ENTITY_MISC: usize = 38;
-pub(crate) const SOUND_MISC: usize = 39;
-pub(crate) const TEMP_ENTITY_MISC: usize = 40;
-pub(crate) const RAW: usize = 41;
-pub(crate) const TAIL: usize = 42;
-pub(crate) const SET: usize = 43;
-pub(crate) const HIDDEN_MISC: usize = 44;
-pub(crate) const SOUND_FLOAT: usize = 45;
-pub(crate) const TEMP_ENTITY_FLOAT: usize = 46;
+pub(crate) const PLAYER_NUMBER: usize = 27;
+pub(crate) const PLAYER_MISC: usize = 28;
+pub(crate) const ENTITY_HEADER: usize = 29;
+pub(crate) const ENTITY_GAP: usize = 30;
+pub(crate) const ENTITY_MODEL: usize = 31;
+pub(crate) const ENTITY_FRAME: usize = 32;
+pub(crate) const ENTITY_MISC: usize = 33;
+pub(crate) const SOUND_MISC: usize = 34;
+pub(crate) const TEMP_ENTITY_MISC: usize = 35;
+pub(crate) const RAW: usize = 36;
+pub(crate) const TAIL: usize = 37;
+pub(crate) const SET: usize = 38;
+pub(crate) const HIDDEN_MISC: usize = 39;
+pub(crate) const SOUND_FLOAT: usize = 40;
+pub(crate) const TEMP_ENTITY_FLOAT: usize = 41;
 /// One stream per command without a layout of its own: `GENERIC` + the command byte.
-pub(crate) const GENERIC: usize = 47;
+pub(crate) const GENERIC: usize = 42;
 pub(crate) const STREAM_COUNT: usize = GENERIC + 256;
 
 #[inline]

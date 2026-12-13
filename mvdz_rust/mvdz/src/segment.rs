@@ -533,11 +533,6 @@ pub(crate) fn decode_transform(
         }
     }
     let blob_bytes = lz::expand(&mut decoders, transform_header.blob_total)?;
-    // the literals are checked with the other streams, after the walk
-    let are_blob_tokens_done = decoders[LZ_LENGTH].is_done() && decoders[LZ_DISTANCE].is_done();
-    if !are_blob_tokens_done {
-        return corrupt("blob tokens");
-    }
     let mut blobs: Vec<&[u8]> = vec![&[]; STREAM_COUNT];
     let mut position = 0;
     for entry in &transform_header.entries {
@@ -729,11 +724,12 @@ mod tests {
     }
 
     /// usercmd blocks on and off the grid, other lengths, two in one payload; streams `USERCMD` and
-    /// `USERCMD_ANGLE` only where a segment has one.
+    /// `USERCMD_ANGLE` only where a segment has a block on the grid.
     #[test]
     fn usercmd_round_trip() -> anyhow::Result<()> {
-        // FORMAT.md 4.3: player, dropnum, msec, grid, three 2-byte moves, buttons, impulse
-        const USERCMD_MIN_SYMBOLS: usize = 12;
+        // FORMAT.md 4.3: player, dropnum, msec, three 2-byte moves, buttons, impulse
+        const USERCMD_MIN_SYMBOLS: usize = 11;
+        const MIN_GRID_BLOCK_COUNT: usize = 270;
         let mut raw = demo();
         let odd = [-0.0f32, f32::NAN, 180.0, -180.0, 1.2345, 359.99];
         for frame in 0..300u32 {
@@ -772,7 +768,7 @@ mod tests {
         let (walked, _) = walk(&raw, ProtocolState::default()).context("the demo walks")?;
         let usercmd_symbol_count = walked.streams[USERCMD].symbols.len();
         assert!(
-            usercmd_symbol_count >= (300 + 9) * USERCMD_MIN_SYMBOLS,
+            usercmd_symbol_count >= MIN_GRID_BLOCK_COUNT * USERCMD_MIN_SYMBOLS,
             "{usercmd_symbol_count}"
         );
         let (body, file_models) = coded(&raw)?;

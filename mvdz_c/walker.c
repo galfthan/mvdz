@@ -12,7 +12,6 @@ typedef struct player_state {
 typedef struct usercmd_state {
     uint8_t drop;
     uint8_t msec;
-    uint8_t grid;
     uint8_t buttons;
     uint8_t impulse;
     uint16_t moves[3];
@@ -70,7 +69,7 @@ typedef struct coded_uint32 {
 static void walker_run(segment_walker *walker, uint32_t tail);
 static void walker_frame(segment_walker *walker);
 static void length_prefixed(segment_walker *walker, uint8_t frame_type, bool is_hidden);
-static void walker_payload(segment_walker *walker, uint8_t frame_type);
+static void walker_payload(segment_walker *walker, uint8_t frame_type, bool is_hidden);
 static void copy_command_body(segment_walker *walker, uint32_t stream, uint8_t command);
 static void walker_command(segment_walker *walker, uint8_t command);
 static void update_stat(segment_walker *walker);
@@ -87,7 +86,7 @@ static void sound_origin(segment_walker *walker, const axis_track *origins, uint
 static void temp_entity(segment_walker *walker);
 static void temp_entity_origins(segment_walker *walker, uint8_t kind, bool is_beam,
                                 const uint16_t *beam_origin);
-static void hidden_payload(segment_walker *walker);
+static void hidden_block(segment_walker *walker, uint8_t command);
 static void usercmd(segment_walker *walker);
 static void walker_fail(segment_walker *walker);
 static void walker_write(segment_walker *walker, uint8_t value);
@@ -187,22 +186,20 @@ static void length_prefixed(segment_walker *walker, uint8_t frame_type, bool is_
         return;
     }
     walker->position += 4;
-    if (is_hidden) {
-        hidden_payload(walker);
-    } else {
-        walker_payload(walker, frame_type);
-    }
+    walker_payload(walker, frame_type, is_hidden);
     if (walker->is_failed) {
         return;
     }
     put_le_uint32(walker->segment + offset, walker->position - offset - 4);
 }
 
-/* FORMAT.md 4.5 */
-static void walker_payload(segment_walker *walker, uint8_t frame_type) {
+/* FORMAT.md 4.5. A hidden payload has blocks for commands, under the frame type 7 no
+ * frame has. */
+static void walker_payload(segment_walker *walker, uint8_t frame_type, bool is_hidden) {
+    enum { HIDDEN_TYPE_INDEX = 7 };
     walker->previous_command = 0;
     walker->stat_previous_index = 255;
-    uint32_t type_index = frame_type & 7;
+    uint32_t type_index = is_hidden ? HIDDEN_TYPE_INDEX : frame_type & 7;
     uint32_t first = walker->first_command_by_type[type_index];
     walker->first_command_by_type[type_index] = 255; /* stays for an empty payload */
 
@@ -218,6 +215,8 @@ static void walker_payload(segment_walker *walker, uint8_t frame_type) {
         }
         if (command == 0) {
             copy_command_body(walker, STREAM_RAW, 0);
+        } else if (is_hidden) {
+            hidden_block(walker, command);
         } else {
             walker_write(walker, command);
             walker_command(walker, command);
@@ -291,13 +290,13 @@ static void player_info(segment_walker *walker) {
     player_origins_and_angles(walker, player, flags);
 
     if ((flags & DF_MODEL) != 0) {
-        code_blob_byte(walker, STREAM_PLAYER_MODEL);
+        code_blob_byte(walker, STREAM_PLAYER_MISC);
     }
     if ((flags & DF_SKIN_NUM) != 0) {
-        code_blob_byte(walker, STREAM_PLAYER_SKIN);
+        code_blob_byte(walker, STREAM_PLAYER_MISC);
     }
     if ((flags & DF_EFFECTS) != 0) {
-        code_blob_byte(walker, STREAM_PLAYER_EFFECTS);
+        code_blob_byte(walker, STREAM_PLAYER_MISC);
     }
     if ((flags & DF_WEAPON_FRAME) != 0) {
         player->weapon_frame = code_symbol_residual(walker, STREAM_PLAYER_WEAPON_FRAME,
@@ -425,13 +424,13 @@ static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t
 }
 
 static void entity_angle(segment_walker *walker, entity_state *entity, uint32_t axis) {
-    uint32_t model_context = (uint32_t)entity->model << 6;
+    uint32_t model_context = (uint32_t)entity->model << 7;
     if (has_fte_float_coords(&walker->protocol)) {
         code_symbol(walker, STREAM_ENTITY_ANGLE, 3 | model_context);
-        code_symbol(walker, STREAM_ENTITY_ANGLE, 3 | model_context | 1 << 14);
+        code_symbol(walker, STREAM_ENTITY_ANGLE, 3 | model_context | 1 << 15);
         return;
     }
-    uint32_t bucket = min_uint32(byte_residual_bucket(entity->angle_residuals[axis]), 15);
+    uint32_t bucket = byte_residual_bucket(entity->angle_residuals[axis]);
     uint8_t previous = entity->angles[axis];
     uint8_t angle = code_symbol_residual(walker, STREAM_ENTITY_ANGLE,
                                          axis | bucket << 2 | model_context, previous);
@@ -539,31 +538,20 @@ static void temp_entity_origins(segment_walker *walker, uint8_t kind, bool is_be
     }
 }
 
-/* FORMAT.md 4.11 */
-static void hidden_payload(segment_walker *walker) {
-    enum { MVD_HIDDEN_USERCMD = 1, HIDDEN_USERCMD_SIZE = 23 };
-    enum { TAG_ESCAPE = 0, TAG_BLOCK = 1, TAG_END = 2 };
-    while (!walker->is_failed) {
-        uint8_t tag = walker_blob_byte(walker, STREAM_HIDDEN_TAG);
-        if (tag == TAG_ESCAPE) {
-            copy_command_body(walker, STREAM_RAW, 0);
-            continue;
-        }
-        if (tag == TAG_END) {
-            return;
-        }
-        if (tag != TAG_BLOCK) {
-            walker_fail(walker);
-            return;
-        }
-        uint32_t block_len = code_blob_bytes(walker, STREAM_HIDDEN_LENGTH, 4);
-        uint32_t block_type = code_blob_bytes(walker, STREAM_HIDDEN_TYPE, 2);
-        if (block_type == MVD_HIDDEN_USERCMD && block_len == HIDDEN_USERCMD_SIZE) {
-            usercmd(walker);
-        } else {
-            copy_blob(walker, STREAM_HIDDEN_MISC, block_len);
-        }
+/* FORMAT.md 4.11: a block of a dem_multiple with mask 0, [u32 len][u16 type][len
+ * bytes]. HIDDEN_USERCMD_COMMAND is a usercmd block with its angles on the grid, any
+ * other command a block as it is. */
+static void hidden_block(segment_walker *walker, uint8_t command) {
+    enum { MVD_HIDDEN_USERCMD = 1, HIDDEN_USERCMD_SIZE = 23, HIDDEN_USERCMD_COMMAND = 2 };
+    if (command == HIDDEN_USERCMD_COMMAND) {
+        walker_write_uint32(walker, HIDDEN_USERCMD_SIZE);
+        walker_write_uint16(walker, MVD_HIDDEN_USERCMD);
+        usercmd(walker);
+        return;
     }
+    uint32_t block_len = code_blob_bytes(walker, STREAM_HIDDEN_MISC, 4);
+    copy_blob(walker, STREAM_HIDDEN_MISC, 2);
+    copy_blob(walker, STREAM_HIDDEN_MISC, block_len);
 }
 
 static void usercmd(segment_walker *walker) {
@@ -577,24 +565,9 @@ static void usercmd(segment_walker *walker) {
     usercmd_state *state = &walker->usercmds[player];
     state->drop = code_symbol(walker, STREAM_USERCMD, 1 << 12 | state->drop);
     state->msec = code_symbol(walker, STREAM_USERCMD, 2 << 12 | state->msec);
-    uint8_t grid = walker_symbol(walker, STREAM_USERCMD, 3 << 12 | state->grid);
-    if (grid > 7) {
-        walker_fail(walker);
-        return;
-    }
-    state->grid = grid;
-
     for (uint32_t axis = 0; axis < 3; axis++) {
-        bool is_on_grid = (grid & (1 << axis)) != 0;
-        if (is_on_grid) {
-            usercmd_grid_angle(walker, axis, &state->angles[axis]);
-            continue;
-        }
-        for (uint32_t byte_index = 0; byte_index < 4; byte_index++) {
-            code_symbol(walker, STREAM_USERCMD, 4 << 12 | axis << 2 | byte_index);
-        }
+        usercmd_grid_angle(walker, axis, &state->angles[axis]);
     }
-
     for (uint32_t axis = 0; axis < 3; axis++) {
         uint32_t low =
             code_symbol(walker, STREAM_USERCMD, 5 << 12 | axis << 8 | (state->moves[axis] & 0xff));

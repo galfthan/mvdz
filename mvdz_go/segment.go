@@ -449,10 +449,6 @@ func decodeTransform(coded []byte, header *transformHeader, rawLen uint32, model
 	if err != nil {
 		return nil, err
 	}
-	areBlobTokensDone := streams.isStreamDone(streamLZLength) && streams.isStreamDone(streamLZDistance)
-	if !areBlobTokensDone {
-		return nil, corrupt("blob tokens")
-	}
 	for _, entry := range header.entries {
 		if entry.id >= firstBlobStream {
 			streams.blobs[entry.id] = blobBytes[:entry.len]

@@ -2,6 +2,12 @@ package mvdz
 
 import "encoding/binary"
 
+const (
+	mvdHiddenUsercmd     = 1
+	hiddenUsercmdSize    = 23
+	hiddenUsercmdCommand = 2
+)
+
 // segmentWalker walks a segment the same in both directions, FORMAT.md 4 and 5.
 // Encoding walks a copy: the bytes ahead of the cursor are the source it proposes.
 type segmentWalker struct {
@@ -86,22 +92,23 @@ func (walker *segmentWalker) lengthPrefixed(frameType uint8, isHidden bool) {
 	}
 	walker.payloadEnd = offset + 4 + walker.peekUint32(0)
 	walker.position += 4
-	if isHidden {
-		walker.hiddenPayload()
-	} else {
-		walker.payload(frameType)
-	}
+	walker.payload(frameType, isHidden)
 	if walker.err != nil {
 		return
 	}
 	binary.LittleEndian.PutUint32(walker.segment[offset:], walker.position-offset-4)
 }
 
-// FORMAT.md 4.5
-func (walker *segmentWalker) payload(frameType uint8) {
+// FORMAT.md 4.5. A hidden payload has blocks for commands, under the frame
+// type 7 no frame has.
+func (walker *segmentWalker) payload(frameType uint8, isHidden bool) {
+	const hiddenTypeIndex = 7
 	walker.previousCommand = 0
 	walker.statPreviousIndex = 255
 	typeIndex := frameType & 7
+	if isHidden {
+		typeIndex = hiddenTypeIndex
+	}
 	first := walker.firstCommandByType[typeIndex]
 	walker.firstCommandByType[typeIndex] = 255 // stays for an empty payload
 
@@ -110,13 +117,22 @@ func (walker *segmentWalker) payload(frameType uint8) {
 			walker.firstCommandByType[typeIndex] = walker.previousCommand
 		}
 		context := uint16(walker.previousCommand&31) | uint16(min(commandIndex, 15))<<5 | uint16(first&15)<<9 | uint16(typeIndex)<<13
-		command := walker.symbol(streamCommand, context, walker.sourceCommand())
+		var sourceCommand uint8
+		if isHidden {
+			sourceCommand = walker.sourceHiddenCommand()
+		} else {
+			sourceCommand = walker.sourceCommand()
+		}
+		command := walker.symbol(streamCommand, context, sourceCommand)
 		if command == 255 {
 			return
 		}
-		if command == 0 {
+		switch {
+		case command == 0:
 			walker.copyCommandBody(streamRaw, 0)
-		} else {
+		case isHidden:
+			walker.hiddenBlock(command)
+		default:
 			walker.write(command)
 			walker.command(command)
 		}
@@ -185,13 +201,13 @@ func (walker *segmentWalker) playerInfo() {
 	walker.playerOriginsAndAngles(player, flags)
 
 	if flags&dfModel != 0 {
-		walker.codeBlobByte(streamPlayerModel)
+		walker.codeBlobByte(streamPlayerMisc)
 	}
 	if flags&dfSkinNum != 0 {
-		walker.codeBlobByte(streamPlayerSkin)
+		walker.codeBlobByte(streamPlayerMisc)
 	}
 	if flags&dfEffects != 0 {
-		walker.codeBlobByte(streamPlayerEffects)
+		walker.codeBlobByte(streamPlayerMisc)
 	}
 	if flags&dfWeaponFrame != 0 {
 		player.weaponFrame = walker.codeSymbolResidual(streamPlayerWeaponFrame, uint16(player.weaponFrame), player.weaponFrame)
@@ -318,13 +334,13 @@ func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent 
 }
 
 func (walker *segmentWalker) entityAngle(entity *entityState, axis int) {
-	modelContext := uint16(entity.model) << 6
+	modelContext := uint16(entity.model) << 7
 	if walker.protocol.hasFTEFloatCoords() {
 		walker.codeSymbol(streamEntityAngle, 3|modelContext)
-		walker.codeSymbol(streamEntityAngle, 3|modelContext|1<<14)
+		walker.codeSymbol(streamEntityAngle, 3|modelContext|1<<15)
 		return
 	}
-	bucket := min(byteResidualBucket(entity.angleResiduals[axis]), 15)
+	bucket := byteResidualBucket(entity.angleResiduals[axis])
 	previous := entity.angles[axis]
 	angle := walker.codeSymbolResidual(streamEntityAngle, uint16(axis)|bucket<<2|modelContext, previous)
 	entity.angleResiduals[axis] = angle - previous
@@ -420,32 +436,19 @@ func (walker *segmentWalker) tempEntityOrigins(kind uint8, isBeam bool, beamOrig
 	}
 }
 
-// FORMAT.md 4.11
-func (walker *segmentWalker) hiddenPayload() {
-	const (
-		mvdHiddenUsercmd  = 1
-		hiddenUsercmdSize = 23
-	)
-	for walker.err == nil {
-		switch walker.blobByte(streamHiddenTag, walker.sourceHiddenTag()) {
-		case 0:
-			walker.copyCommandBody(streamRaw, 0)
-			continue
-		case 1:
-		case 2:
-			return
-		default:
-			walker.fail()
-			return
-		}
-		blockLen := walker.codeBlobBytes(streamHiddenLength, 4)
-		blockType := walker.codeBlobBytes(streamHiddenType, 2)
-		if blockType == mvdHiddenUsercmd && blockLen == hiddenUsercmdSize {
-			walker.usercmd()
-		} else {
-			walker.copyBlob(streamHiddenMisc, blockLen)
-		}
+// hiddenBlock is a block of a dem_multiple with mask 0, FORMAT.md 4.11:
+// [u32 len][u16 type][len bytes]. command 2 is a usercmd block with its
+// angles on the grid, any other a block as it is.
+func (walker *segmentWalker) hiddenBlock(command uint8) {
+	if command == hiddenUsercmdCommand {
+		walker.writeUint32(hiddenUsercmdSize)
+		walker.writeUint16(mvdHiddenUsercmd)
+		walker.usercmd()
+		return
 	}
+	blockLen := walker.codeBlobBytes(streamHiddenMisc, 4)
+	walker.copyBlob(streamHiddenMisc, 2)
+	walker.copyBlob(streamHiddenMisc, blockLen)
 }
 
 func (walker *segmentWalker) usercmd() {
@@ -457,28 +460,8 @@ func (walker *segmentWalker) usercmd() {
 	state := &walker.usercmds[player]
 	state.drop = walker.codeSymbol(streamUsercmd, 1<<12|uint16(state.drop))
 	state.msec = walker.codeSymbol(streamUsercmd, 2<<12|uint16(state.msec))
-	sourceGrid := uint8(0)
-	for axis := range uint32(3) {
-		if _, isOnGrid := gridFromFloat32Bits(walker.peekUint32(4 * axis)); isOnGrid {
-			sourceGrid |= 1 << axis
-		}
-	}
-	grid := walker.symbol(streamUsercmd, 3<<12|uint16(state.grid), sourceGrid)
-	if grid > 7 {
-		walker.fail()
-		return
-	}
-	state.grid = grid
-
 	for axis := range 3 {
-		isOnGrid := grid&(1<<axis) != 0
-		if isOnGrid {
-			walker.usercmdGridAngle(axis, &state.angles[axis])
-			continue
-		}
-		for byteIndex := range uint16(4) {
-			walker.codeSymbol(streamUsercmd, 4<<12|uint16(axis)<<2|byteIndex)
-		}
+		walker.usercmdGridAngle(axis, &state.angles[axis])
 	}
 
 	for axis := range state.moves {
@@ -675,22 +658,33 @@ func (walker *segmentWalker) sourceCommand() uint8 {
 	return rest[0]
 }
 
-// sourceHiddenTag is 2 at the payload end, 0 (an escape) before a block that
-// cannot be walked, else 1, FORMAT.md 4.11.
-func (walker *segmentWalker) sourceHiddenTag() uint8 {
+// sourceHiddenCommand is 255 at the payload end, 0 (an escape) before a
+// block that cannot be walked, 2 before a usercmd block with every angle on
+// the grid, else 1, FORMAT.md 4.11.
+func (walker *segmentWalker) sourceHiddenCommand() uint8 {
 	rest := walker.payloadRest()
 	if len(rest) == 0 {
-		return 2
+		return 255
 	}
 	if len(rest) < 6 {
 		return 0
 	}
 	blockLen := binary.LittleEndian.Uint32(rest)
+	blockType := binary.LittleEndian.Uint16(rest[4:])
 	isWholeBlock := blockLen != 0 && uint64(blockLen) <= uint64(len(rest)-6)
 	if !isWholeBlock {
 		return 0
 	}
-	return 1
+	isUsercmd := blockLen == hiddenUsercmdSize && blockType == mvdHiddenUsercmd
+	if !isUsercmd {
+		return 1
+	}
+	for axis := range uint32(3) {
+		if _, isOnGrid := gridFromFloat32Bits(walker.peekUint32(6 + 3 + 4*axis)); !isOnGrid {
+			return 1
+		}
+	}
+	return hiddenUsercmdCommand
 }
 
 // playerInfoFlags codes the flags as the bits that changed since previous.
@@ -758,9 +752,9 @@ type playerState struct {
 }
 
 type usercmdState struct {
-	drop, msec, grid, buttons, impulse uint8
-	moves                              [3]uint16
-	angles                             [3]axisTrack // FORMAT.md 5.6
+	drop, msec, buttons, impulse uint8
+	moves                        [3]uint16
+	angles                       [3]axisTrack // FORMAT.md 5.6
 }
 
 type entityState struct {

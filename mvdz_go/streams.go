@@ -34,29 +34,24 @@ const (
 
 	// Blob streams: plain bytes from the blob tokens, consumed by the walker.
 	streamMask            = 26
-	streamHiddenTag       = 27
-	streamHiddenLength    = 28
-	streamHiddenType      = 29
-	streamPlayerNumber    = 30
-	streamPlayerModel     = 31
-	streamPlayerSkin      = 32
-	streamPlayerEffects   = 33
-	streamEntityHeader    = 34
-	streamEntityGap       = 35
-	streamEntityModel     = 36
-	streamEntityFrame     = 37
-	streamEntityMisc      = 38
-	streamSoundMisc       = 39
-	streamTempEntityMisc  = 40
-	streamRaw             = 41
-	streamTail            = 42
-	streamSet             = 43
-	streamHiddenMisc      = 44
-	streamSoundFloat      = 45
-	streamTempEntityFloat = 46
-	streamGeneric         = 47 // the id is 47 plus the command byte
+	streamPlayerNumber    = 27
+	streamPlayerMisc      = 28
+	streamEntityHeader    = 29
+	streamEntityGap       = 30
+	streamEntityModel     = 31
+	streamEntityFrame     = 32
+	streamEntityMisc      = 33
+	streamSoundMisc       = 34
+	streamTempEntityMisc  = 35
+	streamRaw             = 36
+	streamTail            = 37
+	streamSet             = 38
+	streamHiddenMisc      = 39
+	streamSoundFloat      = 40
+	streamTempEntityFloat = 41
+	streamGeneric         = 42 // the id is 42 plus the command byte
 
 	firstNumericStream = 16
 	firstBlobStream    = 26
-	streamCount        = 303
+	streamCount        = 298
 )

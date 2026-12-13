@@ -128,8 +128,7 @@ static uint64_t max_blob_total(uint32_t raw_len) {
 static mvdz_error decode_streams(uint8_t *destination, uint32_t raw_len, const uint8_t *bodies,
                                  const transform_header *header, const decoder_model *models,
                                  uint8_t *blob_bytes) {
-    segment_streams streams = {
-        header->protocol, {{NULL, NULL, 0, 0, 0, {NULL, 0, 0}}}, {{NULL, 0}}};
+    segment_streams streams = {header->protocol, {{NULL, NULL, 0, 0, 0}}, {{NULL, 0}}};
     for (uint32_t index = 0; index < header->entry_count; index++) {
         const stream_entry *entry = &header->entries[index];
         if (entry->id >= FIRST_BLOB_STREAM) {
@@ -149,11 +148,6 @@ static mvdz_error decode_streams(uint8_t *destination, uint32_t raw_len, const u
     mvdz_error error = lz_expand(blob_bytes, header->blob_total, streams.decoders);
     if (error.kind != MVDZ_OK) {
         return error;
-    }
-    bool are_blob_tokens_done = is_done(&streams.decoders[STREAM_LZ_LENGTH]) &&
-                                is_done(&streams.decoders[STREAM_LZ_DISTANCE]);
-    if (!are_blob_tokens_done) {
-        return corrupt("blob tokens");
     }
     for (uint32_t index = 0; index < header->entry_count; index++) {
         const stream_entry *entry = &header->entries[index];

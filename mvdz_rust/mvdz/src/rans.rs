@@ -446,6 +446,15 @@ impl RansEncoder {
         }
         self.state = ((state / frequency) << SCALE_BITS) + (state % frequency) + cumulative;
     }
+    /// `bit_count` raw bits, at most 16: a symbol of a uniform table.
+    #[inline]
+    fn push_bits(&mut self, value: u32, bit_count: u32) {
+        if u64::from(self.state) >= 1u64 << (32 - bit_count) {
+            self.words.push(self.state as u16);
+            self.state >>= 16;
+        }
+        self.state = self.state << bit_count | value;
+    }
     fn finish(mut self) -> Vec<u8> {
         self.words.push(self.state as u16);
         self.words.push((self.state >> 16) as u16);
@@ -487,6 +496,16 @@ impl<'a> RansDecoder<'a> {
         self.position += 2;
         word
     }
+    /// `bit_count` raw bits, at most 16; `bit_count` 0 leaves the state as it is.
+    #[inline(always)]
+    fn bits(&mut self, bit_count: u32) -> u32 {
+        let value = self.state & ((1 << bit_count) - 1);
+        self.state >>= bit_count;
+        if self.state < LOWER_BOUND {
+            self.state = (self.state << 16) | u32::from(self.word());
+        }
+        value
+    }
     fn finished_empty() -> RansDecoder<'static> {
         RansDecoder {
             state: LOWER_BOUND,
@@ -500,10 +519,23 @@ impl<'a> RansDecoder<'a> {
     }
 }
 
-/// `None` when the model has no code for one of the symbols under its context.
-fn rans_encode(model: &FileModel, symbols: &[u8], contexts: &[u16]) -> Option<Vec<u8>> {
+/// A stream body. `mantissas`: of each symbol of a numeric stream, empty for a structural
+/// one. `None` when the model has no code for one of the symbols under its context.
+fn rans_encode(
+    model: &FileModel,
+    symbols: &[u8],
+    contexts: &[u16],
+    mantissas: &[u32],
+) -> Option<Vec<u8>> {
     let mut encoder = RansEncoder::new();
-    for (&symbol, &context) in symbols.iter().zip(contexts).rev() {
+    for (index, (&symbol, &context)) in symbols.iter().zip(contexts).enumerate().rev() {
+        if let Some(&mantissa) = mantissas.get(index) {
+            let bit_count = u32::from(symbol).div_ceil(2).saturating_sub(1);
+            if bit_count > 16 {
+                encoder.push_bits(mantissa >> 16, bit_count - 16);
+            }
+            encoder.push_bits(mantissa & 0xffff, bit_count.min(16));
+        }
         let table_index = model.map.get(context as usize).copied().unwrap_or(0) as usize;
         let table = &model.tables[table_index];
         let frequency = table.frequencies[symbol as usize];
@@ -513,28 +545,6 @@ fn rans_encode(model: &FileModel, symbols: &[u8], contexts: &[u16]) -> Option<Ve
         encoder.push(frequency, table.cumulative[symbol as usize]);
     }
     Some(encoder.finish())
-}
-
-fn pack_body(model: &FileModel, symbols: &[u8], contexts: &[u16], extra: &[u8]) -> Option<Vec<u8>> {
-    let body = rans_encode(model, symbols, contexts)?;
-    let mut out = Vec::with_capacity(body.len() + extra.len() + 4);
-    write_usize(&mut out, body.len());
-    out.extend_from_slice(&body);
-    out.extend_from_slice(extra);
-    Some(out)
-}
-
-/// A stream body: `rans_len u32 | rans | extra`.
-#[derive(Debug)]
-struct Unpacked<'a> {
-    rans: &'a [u8],
-    extra: &'a [u8],
-}
-
-fn unpack(body: &[u8]) -> Result<Unpacked<'_>> {
-    let mut rest = body;
-    let rans = read_length_prefixed(&mut rest).ok_or(Error::Corrupt("rans stream"))?;
-    Ok(Unpacked { rans, extra: rest })
 }
 
 #[derive(Debug)]
@@ -592,7 +602,7 @@ pub(crate) fn write_models_block(raw_models: &[(usize, &[u8])]) -> Result<Models
     let mut raw_len = meta.raw.len();
     write_usize(&mut body, raw_models.len());
     for &(stream, raw_model) in raw_models {
-        let coded = pack_body(&meta, raw_model, &previous_bytes(raw_model), &[])
+        let coded = rans_encode(&meta, raw_model, &previous_bytes(raw_model), &[])
             .ok_or(Error::Internal("the meta model does not code a model"))?;
         write_usize(&mut body, stream);
         write_usize(&mut body, raw_model.len());
@@ -677,100 +687,20 @@ fn decode_raw_model(coded: &[u8], raw_len: usize, meta: &DecoderModel) -> Result
     Ok(raw_model)
 }
 
-#[derive(Debug, Default)]
-struct BitWriter {
-    accumulator: u64,
-    bit_count: u32,
-    out: Vec<u8>,
-}
-
-impl BitWriter {
-    #[inline]
-    fn write(&mut self, value: u32, bit_count: u32) {
-        self.accumulator |= u64::from(value) << self.bit_count;
-        self.bit_count += bit_count;
-        while self.bit_count >= 8 {
-            self.out.push(self.accumulator as u8);
-            self.accumulator >>= 8;
-            self.bit_count -= 8;
-        }
-    }
-    fn finish(mut self) -> Vec<u8> {
-        if self.bit_count > 0 {
-            self.out.push(self.accumulator as u8);
-        }
-        self.out
-    }
-}
-
-#[derive(Debug)]
-struct BitReader<'a> {
-    input: &'a [u8],
-    position: usize,
-    accumulator: u64,
-    bit_count: u32,
-    bits_used: u64,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(input: &'a [u8]) -> Self {
-        BitReader {
-            input,
-            position: 0,
-            accumulator: 0,
-            bit_count: 0,
-            bits_used: 0,
-        }
-    }
-    #[inline(always)]
-    fn refill(&mut self) {
-        if let Some(word) = (self.input.get(self.position..)).and_then(<[u8]>::first_chunk) {
-            let bits = u64::from_le_bytes(*word);
-            self.accumulator |= bits << self.bit_count;
-            let take = (63 - self.bit_count) / 8;
-            self.position += take as usize;
-            self.bit_count += take * 8;
-        } else {
-            while self.bit_count <= 56 {
-                let byte = u64::from(self.input.get(self.position).copied().unwrap_or(0));
-                self.accumulator |= byte << self.bit_count;
-                self.position += 1;
-                self.bit_count += 8;
-            }
-        }
-    }
-    /// At most 31 bits, least significant first; zeros past the end.
-    #[inline(always)]
-    fn read(&mut self, bit_count: u32) -> u32 {
-        if self.bit_count < bit_count {
-            self.refill();
-        }
-        let value = (self.accumulator & ((1u64 << bit_count) - 1)) as u32;
-        self.accumulator >>= bit_count;
-        self.bit_count -= bit_count;
-        self.bits_used += u64::from(bit_count);
-        value
-    }
-    /// At most 7 padding bits.
-    fn is_done(&self) -> bool {
-        self.bits_used.div_ceil(8) == self.input.len() as u64
-    }
-}
-
 /// What one stream codes. `symbols`: the bytes of a structural stream, the bucket of each
 /// value of a numeric one; `mantissas`: the mantissa bits of the values.
 #[derive(Debug)]
 pub(crate) struct StreamSymbols {
     pub(crate) symbols: Vec<u8>,
     pub(crate) contexts: Vec<u16>,
-    pub(crate) mantissas: Vec<u8>,
+    pub(crate) mantissas: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct StreamWriter {
     symbols: Vec<u8>,
     contexts: Vec<u16>,
-    mantissas: BitWriter,
+    mantissas: Vec<u32>,
 }
 
 impl StreamWriter {
@@ -782,22 +712,22 @@ impl StreamWriter {
     }
     #[inline(always)]
     pub(crate) fn push_value(&mut self, context: u32, value: i32) {
-        let (symbol, mantissa_bits, mantissa) = bucket(value);
+        let (symbol, _, mantissa) = bucket(value);
         self.push_symbol(context, symbol as u8);
-        self.mantissas.write(mantissa, mantissa_bits);
+        self.mantissas.push(mantissa);
     }
     pub(crate) fn finish(self) -> StreamSymbols {
         StreamSymbols {
             symbols: self.symbols,
             contexts: self.contexts,
-            mantissas: self.mantissas.finish(),
+            mantissas: self.mantissas,
         }
     }
 }
 
 /// `None` when the model has no code for one of the symbols under its context.
 pub(crate) fn encode_stream(stream: &StreamSymbols, file_model: &FileModel) -> Option<Vec<u8>> {
-    pack_body(
+    rans_encode(
         file_model,
         &stream.symbols,
         &stream.contexts,
@@ -810,7 +740,6 @@ pub(crate) fn encode_stream(stream: &StreamSymbols, file_model: &FileModel) -> O
 pub(crate) struct StreamDecoder<'a> {
     model: &'a DecoderModel,
     decoder: RansDecoder<'a>,
-    mantissas: BitReader<'a>,
 }
 
 impl<'a> StreamDecoder<'a> {
@@ -819,20 +748,14 @@ impl<'a> StreamDecoder<'a> {
         StreamDecoder {
             model: &EMPTY_MODEL,
             decoder: RansDecoder::finished_empty(),
-            mantissas: BitReader::new(&[]),
         }
     }
     pub(crate) fn new(body: &'a [u8], model: &'a DecoderModel) -> Result<Self> {
-        let unpacked = unpack(body)?;
-        let decoder = RansDecoder::new(unpacked.rans);
+        let decoder = RansDecoder::new(body);
         if decoder.state < LOWER_BOUND {
             return Err(Error::Corrupt("rans stream"));
         }
-        Ok(StreamDecoder {
-            model,
-            decoder,
-            mantissas: BitReader::new(unpacked.extra),
-        })
+        Ok(StreamDecoder { model, decoder })
     }
     #[inline(always)]
     pub(crate) fn symbol(&mut self, context: u32) -> Option<u8> {
@@ -850,16 +773,19 @@ impl<'a> StreamDecoder<'a> {
         let width = symbol.div_ceil(2);
         let bit_count = width.saturating_sub(1);
         let lead = u32::from(width > 0) << bit_count;
-        let magnitude = (lead | self.mantissas.read(bit_count)).cast_signed();
+        let mut mantissa = self.decoder.bits(bit_count.min(16));
+        if bit_count > 16 {
+            mantissa |= self.decoder.bits(bit_count - 16) << 16;
+        }
+        let magnitude = (lead | mantissa).cast_signed();
         Some(if symbol & 1 == 0 {
             magnitude.wrapping_neg()
         } else {
             magnitude
         })
     }
-    /// A structural stream has no mantissa bits: its `extra` is empty.
     pub(crate) fn is_done(&self) -> bool {
-        self.decoder.is_done() && self.mantissas.is_done()
+        self.decoder.is_done()
     }
 }
 
@@ -916,8 +842,14 @@ mod tests {
             )
             .is_err()
         );
-        // a body cut short is refused; a symbol short does not finish
-        assert!(StreamDecoder::new(&body[..body.len() - 2], &model).is_err());
+        // a body without a state is refused; one a word or a symbol short does
+        // not finish
+        assert!(StreamDecoder::new(&[], &model).is_err());
+        let mut decoder = StreamDecoder::new(&body[..body.len() - 2], &model)?;
+        for &context in contexts {
+            decoder.symbol(u32::from(context));
+        }
+        assert!(!decoder.is_done());
         let mut decoder = StreamDecoder::new(&body, &model)?;
         for &context in &contexts[..symbols.len() - 1] {
             decoder.symbol(u32::from(context));
@@ -1046,8 +978,11 @@ mod tests {
 
     #[test]
     fn numeric_round_trip() -> anyhow::Result<()> {
+        // the last ones have mantissas of 16, 17 and 31 bits
+        let wide = [65_536, -131_071, 131_072, i32::MAX, i32::MIN];
         let values: Vec<(u32, i32)> = (0..3000i32)
             .map(|index| ((index % 5).cast_unsigned(), (index * 37) % 2001 - 1000))
+            .chain(wide.map(|value| (0, value)))
             .collect();
         let mut writer = StreamWriter::default();
         for (context, value) in &values {

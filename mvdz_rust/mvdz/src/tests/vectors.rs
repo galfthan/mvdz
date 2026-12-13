@@ -341,33 +341,22 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
         &[(1, &usercmd_block(0, 0, 13, [0.0; 3], [0; 3], [0, 0]))],
     );
     let one = one.0;
-    let usercmd_segment = |usercmd: Option<&[u8]>, misc: Option<&[u8]>| {
-        use crate::streams::*;
-        let mut structural: Vec<(usize, &[u8])> = vec![(TIME, &[0]), (TYPE, &[3])];
-        if let Some(usercmd) = usercmd {
-            structural.push((USERCMD, usercmd));
-        }
-        let mut blobs: Vec<(usize, &[u8])> = vec![
-            (MASK, &[0; 4]),
-            (HIDDEN_TAG, &[1, 2]),
-            (HIDDEN_LENGTH, &[23, 0, 0, 0]),
-            (HIDDEN_TYPE, &[1, 0]),
+    let usercmd_segment = {
+        use crate::streams::{COMMAND, MASK, TIME, TYPE};
+        const DEM_MULTIPLE: u8 = 3;
+        const USERCMD_BLOCK: u8 = 2;
+        const END: u8 = 255;
+        let structural: [(usize, &[u8]); 3] = [
+            (TIME, &[0]),
+            (TYPE, &[DEM_MULTIPLE]),
+            (COMMAND, &[USERCMD_BLOCK, END]),
         ];
-        if let Some(misc) = misc {
-            blobs.push((HIDDEN_MISC, misc));
-        }
-        one_segment(&one, &transform_body(&structural, &blobs)?)
+        one_segment(&one, &transform_body(&structural, &[(MASK, &[0; 4])])?)?
     };
     add(
-        "ucmd-grid",
-        usercmd_segment(Some(&[0, 0, 13, 9]), None)?,
-        "a usercmd block whose grid flags symbol is 9",
-    );
-    let misc = usercmd_block(0, 0, 13, [0.0; 3], [0; 3], [0, 0]);
-    add(
-        "ucmd-misc",
-        usercmd_segment(None, Some(&misc))?,
-        "a usercmd block (type 1, 23 bytes) stored in HIDDEN_MISC, no USERCMD stream",
+        "ucmd-absent",
+        usercmd_segment,
+        "a usercmd block, no USERCMD stream",
     );
     let mut edited = file_parts.clone();
     let mut segment = segment_header_bytes(u32::try_from(MAX_RAW_LEN)?, 0, 0);
@@ -465,11 +454,9 @@ fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()>
         with_table(&edited),
         "the first two blob streams' sizes moved by one byte: the same blob bytes, split differently",
     );
-    let rans_len = u32::from_le_bytes(table.bodies[..4].try_into()?);
+    let first_body_len = table.entries[0].1;
     let mut edited = table.clone();
-    let rans_end = 4 + rans_len as usize;
-    edited.bodies.drain(rans_end - 2..rans_end);
-    edited.bodies[..4].copy_from_slice(&(rans_len - 2).to_le_bytes());
+    edited.bodies.drain(first_body_len - 2..first_body_len);
     edited.entries[0].1 -= 2;
     add(
         "rans-short",
@@ -477,18 +464,19 @@ fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()>
         "the first stream body without its last rANS word",
     );
     let mut edited = table.clone();
-    edited.bodies[4..6].fill(0);
+    edited.bodies[..2].fill(0);
     add(
         "rans-low-state",
         with_table(&edited),
         "the first stream body's first rANS word zeroed: an initial state below 2^16",
     );
     let mut edited = table;
-    edited.bodies[..4].copy_from_slice(&(rans_len + 1).to_le_bytes());
+    edited.bodies.insert(first_body_len, 0);
+    edited.entries[0].1 += 1;
     add(
         "rans-odd",
         with_table(&edited),
-        "the first stream body's rans_len raised by one, to an odd length",
+        "one byte after the first stream body's last rANS word: an odd length",
     );
     Ok(())
 }
