@@ -320,7 +320,7 @@ func (walker *segmentWalker) entityDelta(word uint16) {
 // FORMAT.md 5.5
 func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent bool) {
 	if walker.protocol.hasFloatCoords() {
-		walker.floatOrigin(streamEntityFloatOrigin, axis, isSent, &entity.floatOrigins[axis])
+		walker.floatOrigin(streamEntityFloatOrigin, axis, isSent, &entity.origins[axis])
 		return
 	}
 	track := &entity.origins[axis]
@@ -329,8 +329,8 @@ func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent 
 		return
 	}
 	context := track.context(axis)
-	value, residual := walker.codeUint16(streamEntityOrigin, context, track.predictLinear())
-	track.push(value, residual)
+	value, residual := walker.codeUint16(streamEntityOrigin, context, uint16(track.predictLinear()))
+	track.push(uint32(value), residual)
 }
 
 func (walker *segmentWalker) entityAngle(entity *entityState, axis int) {
@@ -635,7 +635,7 @@ func (walker *segmentWalker) codeUint32(stream int, context uint16, prediction u
 }
 
 // FORMAT.md 5.2
-func (walker *segmentWalker) floatOrigin(stream, axis int, isSent bool, track *floatTrack) {
+func (walker *segmentWalker) floatOrigin(stream, axis int, isSent bool, track *axisTrack) {
 	if !isSent {
 		track.hold()
 		return
@@ -704,7 +704,7 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 	for axis := range 3 {
 		isSent := flags&(dfOrigin<<axis) != 0
 		if hasFloatCoords {
-			walker.floatOrigin(streamPlayerFloatOrigin, axis, isSent, &player.floatOrigins[axis])
+			walker.floatOrigin(streamPlayerFloatOrigin, axis, isSent, &player.origins[axis])
 			continue
 		}
 		track := &player.origins[axis]
@@ -714,7 +714,7 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 		}
 		context := track.context(axis)
 		value, residual := walker.codeUint16(streamPlayerOrigin, context, track.predictTimeScaled(now, before))
-		track.push(value, residual)
+		track.push(uint32(value), residual)
 	}
 	for axis := range 3 {
 		track := &player.angles[axis]
@@ -725,20 +725,20 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 		}
 		context := track.context(axis)
 		value, residual := walker.codeUint16(streamPlayerAngle, context, track.predictTimeScaled(now, before))
-		track.push(value, residual)
+		track.push(uint32(value), residual)
 	}
 }
 
 // FORMAT.md 5.6
 func (walker *segmentWalker) usercmdGridAngle(axis int, track *axisTrack) {
 	context := track.context(axis)
-	prediction := track.predictLinear()
+	prediction := uint16(track.predictLinear())
 	sourceValue, _ := gridFromFloat32Bits(walker.peekUint32(0))
 	sourceResidual := int16(sourceValue - prediction)
 	residual := int16(walker.residual(streamUsercmdAngle, context, int32(sourceResidual)))
 	value := prediction + uint16(residual)
 	walker.writeUint32(gridToFloat32Bits(value))
-	track.push(value, int32(residual))
+	track.push(uint32(value), int32(residual))
 }
 
 type playerState struct {
@@ -748,7 +748,6 @@ type playerState struct {
 	weaponFrame     uint8
 	origins, angles [3]axisTrack // FORMAT.md 5.3 and 5.4
 	frameTimes      frameTimes
-	floatOrigins    [3]floatTrack // FORMAT.md 5.2
 }
 
 type usercmdState struct {
@@ -763,6 +762,5 @@ type entityState struct {
 	frame          uint8
 	model          uint8
 	bits           uint8
-	origins        [3]axisTrack  // FORMAT.md 5.5
-	floatOrigins   [3]floatTrack // FORMAT.md 5.2
+	origins        [3]axisTrack // FORMAT.md 5.5
 }

@@ -6,7 +6,6 @@ typedef struct player_state {
     axis_track origins[3]; /* FORMAT.md 5.3 */
     axis_track angles[3];  /* FORMAT.md 5.4 */
     frame_times frame_times;
-    float_track float_origins[3]; /* FORMAT.md 5.2 */
 } player_state;
 
 typedef struct usercmd_state {
@@ -24,8 +23,7 @@ typedef struct entity_state {
     uint8_t frame;
     uint8_t model;
     uint8_t bits;
-    axis_track origins[3];        /* FORMAT.md 5.5 */
-    float_track float_origins[3]; /* FORMAT.md 5.2 */
+    axis_track origins[3]; /* FORMAT.md 5.5 */
 } entity_state;
 
 /* segment_walker walks a segment, FORMAT.md 4 and 5, writing it. */
@@ -107,7 +105,7 @@ static coded_uint16 code_uint16(segment_walker *walker, uint32_t stream, uint32_
 static coded_uint32 code_uint32(segment_walker *walker, uint32_t stream, uint32_t context,
                                 uint32_t prediction);
 static void float_origin(segment_walker *walker, uint32_t stream, uint32_t axis, bool is_sent,
-                         float_track *track);
+                         axis_track *track);
 static uint16_t player_info_flags(segment_walker *walker, uint16_t previous);
 static void player_origins_and_angles(segment_walker *walker, player_state *player, uint16_t flags);
 static void usercmd_grid_angle(segment_walker *walker, uint32_t axis, axis_track *track);
@@ -408,8 +406,7 @@ static void entity_delta(segment_walker *walker, uint32_t word) {
 static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t axis,
                           bool is_sent) {
     if (has_float_coords(&walker->protocol)) {
-        float_origin(walker, STREAM_ENTITY_FLOAT_ORIGIN, axis, is_sent,
-                     &entity->float_origins[axis]);
+        float_origin(walker, STREAM_ENTITY_FLOAT_ORIGIN, axis, is_sent, &entity->origins[axis]);
         return;
     }
     axis_track *track = &entity->origins[axis];
@@ -418,8 +415,8 @@ static void entity_origin(segment_walker *walker, entity_state *entity, uint32_t
         return;
     }
     uint32_t context = axis_track_context(track, axis);
-    coded_uint16 coded =
-        code_uint16(walker, STREAM_ENTITY_ORIGIN, context, axis_track_predict_linear(track));
+    coded_uint16 coded = code_uint16(walker, STREAM_ENTITY_ORIGIN, context,
+                                     (uint16_t)axis_track_predict_linear(track));
     axis_track_push(track, coded.value, coded.residual);
 }
 
@@ -712,14 +709,14 @@ static coded_uint32 code_uint32(segment_walker *walker, uint32_t stream, uint32_
 
 /* FORMAT.md 5.2 */
 static void float_origin(segment_walker *walker, uint32_t stream, uint32_t axis, bool is_sent,
-                         float_track *track) {
+                         axis_track *track) {
     if (!is_sent) {
-        float_track_hold(track);
+        axis_track_hold(track);
         return;
     }
     uint32_t context = min_uint32(residual_bucket(track->residual), 63) | axis << 6;
-    coded_uint32 coded = code_uint32(walker, stream, context, float_track_predict_linear(track));
-    float_track_push(track, coded.value, coded.residual);
+    coded_uint32 coded = code_uint32(walker, stream, context, axis_track_predict_linear(track));
+    axis_track_push(track, coded.value, coded.residual);
 }
 
 /* player_info_flags codes the flags as the bits that changed since previous. */
@@ -741,8 +738,7 @@ static void player_origins_and_angles(segment_walker *walker, player_state *play
     for (uint32_t axis = 0; axis < 3; axis++) {
         bool is_sent = (flags & (DF_ORIGIN << axis)) != 0;
         if (has_float) {
-            float_origin(walker, STREAM_PLAYER_FLOAT_ORIGIN, axis, is_sent,
-                         &player->float_origins[axis]);
+            float_origin(walker, STREAM_PLAYER_FLOAT_ORIGIN, axis, is_sent, &player->origins[axis]);
             continue;
         }
         axis_track *track = &player->origins[axis];
@@ -772,7 +768,7 @@ static void player_origins_and_angles(segment_walker *walker, player_state *play
 /* FORMAT.md 5.6 */
 static void usercmd_grid_angle(segment_walker *walker, uint32_t axis, axis_track *track) {
     uint32_t context = axis_track_context(track, axis);
-    uint16_t prediction = axis_track_predict_linear(track);
+    uint16_t prediction = (uint16_t)axis_track_predict_linear(track);
     int32_t residual = (int16_t)walker_residual(walker, STREAM_USERCMD_ANGLE, context);
     uint16_t value = (uint16_t)(prediction + (uint32_t)residual);
     walker_write_uint32(walker, grid_to_float32_bits(value));

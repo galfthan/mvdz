@@ -4,7 +4,7 @@
 //! the cursor, and a payload the walk does not end where its length says fails.
 
 use crate::math::{byte_residual_bucket, clamped_bucket, grid_from_f32_bits, grid_to_f32_bits};
-use crate::numeric::{AxisTrack, FloatTrack, time_deltas};
+use crate::numeric::{AxisTrack, time_deltas};
 use crate::protocol::{
     DEM_ALL, DEM_MULTIPLE, DEM_READ, DEM_SET, DEM_SINGLE, DEM_STATS, DF_ANGLES, DF_EFFECTS,
     DF_MODEL, DF_ORIGIN, DF_SKIN_NUM, DF_WEAPON_FRAME, ENTITY_ANGLE_BITS, ENTITY_ORIGIN_BITS,
@@ -766,7 +766,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
 
     /// FORMAT.md 5.2.
     #[inline(always)]
-    fn float_origin(&mut self, stream: usize, axis: usize, is_sent: bool, track: &mut FloatTrack) {
+    fn float_origin(&mut self, stream: usize, axis: usize, is_sent: bool, track: &mut AxisTrack) {
         if !is_sent {
             track.hold();
             return;
@@ -870,7 +870,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
     ) {
         let time_deltas = time_deltas(&mut player.frame_times, time);
         if has_float_coords {
-            for (axis, track) in player.float_origins.iter_mut().enumerate() {
+            for (axis, track) in player.origins.iter_mut().enumerate() {
                 let is_sent = flags & DF_ORIGIN << axis != 0;
                 self.float_origin(PLAYER_FLOAT_ORIGIN, axis, is_sent, track);
             }
@@ -883,7 +883,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
                 let context = track.context(axis);
                 let prediction = track.predict_time_scaled(time_deltas);
                 let (value, residual) = self.code_u16(PLAYER_ORIGIN, context, prediction);
-                track.push(value, residual);
+                track.push(u32::from(value), residual);
             }
         }
         for (axis, track) in player.angles.iter_mut().enumerate() {
@@ -894,7 +894,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
             let context = track.context(axis);
             let prediction = track.predict_time_scaled(time_deltas);
             let (value, residual) = self.code_u16(PLAYER_ANGLE, context, prediction);
-            track.push(value, residual);
+            track.push(u32::from(value), residual);
         }
     }
 
@@ -912,7 +912,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
                 ENTITY_FLOAT_ORIGIN,
                 axis,
                 is_sent,
-                &mut entity.float_origins[axis],
+                &mut entity.origins[axis],
             );
             return;
         }
@@ -922,21 +922,22 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
             return;
         }
         let context = track.context(axis);
-        let (value, residual) = self.code_u16(ENTITY_ORIGIN, context, track.predict_linear());
-        track.push(value, residual);
+        let (value, residual) =
+            self.code_u16(ENTITY_ORIGIN, context, track.predict_linear() as u16);
+        track.push(u32::from(value), residual);
     }
 
     /// FORMAT.md 5.6.
     fn usercmd_grid_angle(&mut self, axis: usize, track: &mut AxisTrack) {
         let context = track.context(axis);
-        let prediction = track.predict_linear();
+        let prediction = track.predict_linear() as u16;
         // `usercmd` saw the source on the grid
         let source_value = grid_from_f32_bits(self.peek_u32(0)).unwrap_or_default();
         let source_residual = source_value.wrapping_sub(prediction).cast_signed();
         let residual = self.residual(USERCMD_ANGLE, context, i32::from(source_residual)) as i16;
         let grid_value = prediction.wrapping_add(residual.cast_unsigned());
         self.write_u32(grid_to_f32_bits(grid_value));
-        track.push(grid_value, i32::from(residual));
+        track.push(u32::from(grid_value), i32::from(residual));
     }
 }
 
@@ -950,7 +951,6 @@ struct PlayerState {
     origins: [AxisTrack; 3], // FORMAT.md 5.3
     angles: [AxisTrack; 3],  // FORMAT.md 5.4
     frame_times: (u32, u32),
-    float_origins: [FloatTrack; 3], // FORMAT.md 5.2
 }
 
 /// The previous usercmd fields of one player (FORMAT.md 4.11).
@@ -971,6 +971,5 @@ struct EntityState {
     frame: u8,
     model: u8,
     bits: u8,
-    origins: [AxisTrack; 3],        // FORMAT.md 5.5
-    float_origins: [FloatTrack; 3], // FORMAT.md 5.2
+    origins: [AxisTrack; 3], // FORMAT.md 5.5
 }

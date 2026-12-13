@@ -420,10 +420,10 @@ Fresh for every segment; zero unless noted:
 | `stat_previous_index` | u8 | 255 | reset to 255 at each payload start |
 | `last_header` | u8 | 0 | per segment |
 | `previous_temp_entity` | u8 | 0 | per segment |
-| `players[256]` | {flags u16, frame u8, frame_age u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
+| `players[256]` | {flags u16, frame u8, frame_age u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32)} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
 | `usercmd_previous_players[2]` | u8 | 0 | per segment |
 | `usercmds[256]` | {drop, msec, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
-| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
+| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
 | `stats[32][256]` | u8 | 0 | per (target, stat index) |
 | `temp_entity_last[3]` | u16 | 0 | the latest temp-entity point, section 5.6 |
 | `protocol` | ProtocolState | the transform header's | section 4.1 |
@@ -733,7 +733,7 @@ all zero.
   u32le at the cursor (`p += 4`). Returns `v` and the residual kept as
   state, `r`.
 
-### 5.2 Tracks and prediction helpers (`numeric.rs:AxisTrack`, `FloatTrack`, `time_deltas`; `math.rs:div_round`)
+### 5.2 Tracks and prediction helpers (`numeric.rs:AxisTrack`, `time_deltas`; `math.rs:div_round`)
 
 ```
 time_deltas(frame_times = (last, previous), t) -> (now, before):
@@ -747,41 +747,32 @@ div_round(a i32, b i32 > 0) -> i32:          // halves round away from zero
     return a < 0 ? -q : q
 ```
 
-`AxisTrack`: the latest 16-bit values of one player or entity on one axis.
-`last, previous: u16; residual: i32` (the residual of a
-16-bit field: it fits 16 bits).
+`AxisTrack`: the latest values of one player or entity on one axis: 16-bit
+values, zero-extended, or the f32 bit patterns of float coordinates.
+`last, previous: u32; residual: i32`.
 
 ```
-velocity     = (last - previous) as i16 as i32
+velocity     = (last - previous) as i16 as i32       // of the low 16 bits
 push(v, r):  previous = last; last = v; residual = r
 hold():      push(last, 0)                   // a value left out of its update did not change
-predict_linear() -> u16:
-    return last + (velocity as u16)                                  // mod 2^16
+predict_linear() -> u32:
+    return last + (last - previous)                                  // mod 2^32
 predict_time_scaled(now, before) -> u16:
-    if now == before or before <= 0 or now < 0: return predict_linear()
-    return last + (div_round(velocity * min(now, 32767), min(before, 32767)) as u16)
-```
-
-`FloatTrack`: the latest float coordinates of one player or entity on one
-axis, as f32 bit patterns. `last_bits, previous_bits: u32; residual: i32`.
-
-```
-push(v, r):  previous_bits = last_bits; last_bits = v; residual = r
-hold():      push(last_bits, 0)
+    if now == before or before <= 0 or now < 0: return predict_linear() as u16
+    return (last as u16) + (div_round(velocity * min(now, 32767), min(before, 32767)) as u16)
 
 float_origin(stream, a, sent, track):
     if not sent: track.hold(); return
-    pred = last_bits + (last_bits - previous_bits)                   // u32 wrapping
     f    = [residual_bucket(track.residual), a]
-    v, r = code_u32(stream, f, pred)
+    v, r = code_u32(stream, f, track.predict_linear())
     track.push(v, r)
 ```
 
-A player or entity has an `AxisTrack` and a `FloatTrack` per origin axis.
-An origin update, coded or left out, goes to the track of the coordinate
-width in force (`protocol.has_float_coords`, 4.1); the track of the other
-width is not touched, and is found as it was left when a server data brings
-its width back.
+A 16-bit field takes the low 16 bits of `predict_linear()` and pushes its
+value zero-extended. A player or entity has one track per origin axis,
+whatever the coordinate width in force (`protocol.has_float_coords`, 4.1):
+after a server data that changes the width, the first values are predicted
+from those of the other width.
 
 ### 5.3 Player origins: streams 16 and 21 (`SegmentIo::player_origins_and_angles`)
 
@@ -795,7 +786,7 @@ player_origins_and_angles(ps, flags):
     for a in 0..3:
         sent = flags & (DF_ORIGIN << a)
         if protocol.has_float_coords:                   // stream 21
-            float_origin(21, a, sent, ps.float_origins[a])
+            float_origin(21, a, sent, ps.origins[a])
         elif not sent:
             ps.origins[a].hold()
         else:                                           // stream 16
@@ -836,13 +827,13 @@ Called by `entity_delta` (4.8) for every axis of every entity word, with
 ```
 entity_origin(es, a, sent):
     if protocol.has_float_coords:                       // stream 22
-        float_origin(22, a, sent, es.float_origins[a])
+        float_origin(22, a, sent, es.origins[a])
     elif not sent:
         es.origins[a].hold()
     else:                                               // stream 18
         s    = es.origins[a]
         f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
-        v, r = code_u16(18, f, s.predict_linear())
+        v, r = code_u16(18, f, s.predict_linear() as u16)
         s.push(v, r)
 ```
 
@@ -856,7 +847,7 @@ by `usercmd` (4.11), with `s = usercmds[player].angles[a]`.
 ```
 usercmd_grid_angle(a, s):
     f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
-    pred = s.predict_linear()
+    pred = s.predict_linear() as u16
     r    = the next value of stream 23 under numeric_context(23, f)
     g    = pred + (r as u16)                                         // the grid value, mod 2^16
     write grid_to_f32_bits(g) as u32le at the cursor; p += 4
@@ -879,8 +870,8 @@ grid_to_f32_bits(g):
 `w + 113` is the biased exponent of `m * 2^-13`, the last term its fraction
 without the leading bit.
 
-**Sounds, stream 19**: three `code_u16`, each predicted from the latest
-16-bit origin of the sound's player or entity (4.9).
+**Sounds, stream 19**: three `code_u16`, each predicted from the low 16
+bits of the latest origin of the sound's player or entity (4.9).
 
 **Temp entities, stream 20** (`SegmentWalker::temp_entity`), with the
 walker's `temp_entity_last[3]`:
@@ -894,7 +885,7 @@ temp_entity_point(kind):
     for i in 0..3: temp_entity_last[i], _ = code_u16(20, [i, kind], temp_entity_last[i])
 ```
 
-`origin` is the latest 16-bit origin of the player the beam starts at, or
+`origin` is the low 16 bits of the latest origin of the player the beam starts at, or
 zeros (4.10).
 
 ## 6. Entropy coding (`rans.rs`)
@@ -1384,9 +1375,7 @@ its blob parser (rule 10) on its own.
    (`log2_fixed`, `entropy`, `cross`) and the renormalization test of the rANS encoder
    (Appendix A), and 128 for the one comparison of `quantize` (section 8, rule 4).
 3. **A server data takes effect within its payload**: later commands of the same payload
-   use the new coordinate width. A match with the other width leaves the tracks of this
-   one as they were (section 5.2), and a sound or beam is predicted from the latest
-   16-bit origin whatever happened since.
+   use the new coordinate width. The tracks are shared by both widths (section 5.2).
 4. **Time is segment-relative**: every walker and predictor state starts fresh in each
    segment, time at 0. A player's second record in a segment measures its previous
    time delta from 0.
