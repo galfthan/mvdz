@@ -77,7 +77,9 @@ static mvdz_error reserve(table_memory *memory, uint64_t size);
 static uint32_t write_table(const uint8_t *quantized, uint32_t alphabet_size, uint32_t offset,
                             uint32_t *pool);
 static mvdz_error decode_raw_model(uint8_t *raw, uint32_t raw_len, const uint8_t *coded,
-                                   uint32_t coded_len, const decoder_model *meta);
+                                   uint32_t coded_len, uint32_t alphabet_size,
+                                   const decoder_model *meta);
+static uint32_t meta_context(const uint8_t *raw, uint32_t index, uint32_t alphabet_size);
 static uint32_t stream_alphabet_size(uint32_t stream);
 static uint32_t read_word(stream_decoder *decoder);
 static uint32_t read_bits(bit_reader *reader, uint32_t count);
@@ -247,9 +249,10 @@ static mvdz_error read_listed_models(byte_cursor *fields, const decoder_model *m
         if (raw == NULL) {
             return out_of_memory();
         }
-        mvdz_error error = decode_raw_model(raw, raw_len, coded, coded_len, meta);
+        uint32_t alphabet_size = stream_alphabet_size(id);
+        mvdz_error error = decode_raw_model(raw, raw_len, coded, coded_len, alphabet_size, meta);
         if (error.kind == MVDZ_OK) {
-            error = new_decoder_model(raw, raw_len, stream_alphabet_size(id), memory, &models[id]);
+            error = new_decoder_model(raw, raw_len, alphabet_size, memory, &models[id]);
         }
         free(raw);
         if (error.kind != MVDZ_OK) {
@@ -421,23 +424,41 @@ static uint32_t write_table(const uint8_t *quantized, uint32_t alphabet_size, ui
 }
 
 static mvdz_error decode_raw_model(uint8_t *raw, uint32_t raw_len, const uint8_t *coded,
-                                   uint32_t coded_len, const decoder_model *meta) {
+                                   uint32_t coded_len, uint32_t alphabet_size,
+                                   const decoder_model *meta) {
     stream_decoder decoder;
     mvdz_error error = new_stream_decoder(meta, coded, coded_len, &decoder);
     if (error.kind != MVDZ_OK) {
         return error;
     }
-    uint8_t previous = 0;
     for (uint32_t index = 0; index < raw_len; index++) {
-        if (!decode_symbol(&decoder, previous, &raw[index])) {
+        if (!decode_symbol(&decoder, meta_context(raw, index, alphabet_size), &raw[index])) {
             return corrupt("model");
         }
-        previous = raw[index];
     }
     if (!is_done(&decoder)) {
         return corrupt("model");
     }
     return ok();
+}
+
+/* meta_context is the context of byte index of a raw model under the meta model,
+ * FORMAT.md 2.2: in a table the byte above and the byte before it, else the byte
+ * before it. raw holds the bytes before index. */
+static uint32_t meta_context(const uint8_t *raw, uint32_t index, uint32_t alphabet_size) {
+    enum { TABLE_CONTEXTS = 1 << 10, MAX_NEIGHBOR = 31 };
+    uint32_t previous = index > 0 ? raw[index - 1] : 0;
+    if (index < OWN_COUNT_SIZE) {
+        return previous;
+    }
+    uint64_t tables_offset = OWN_COUNT_SIZE + 2 * (uint64_t)le_uint32(raw);
+    if (index < tables_offset) {
+        return previous;
+    }
+    uint32_t table_offset = index - (uint32_t)tables_offset;
+    uint32_t above = table_offset >= alphabet_size ? raw[index - alphabet_size] : 0;
+    uint32_t left = table_offset % alphabet_size != 0 ? previous : 0;
+    return TABLE_CONTEXTS | min_uint32(above, MAX_NEIGHBOR) | min_uint32(left, MAX_NEIGHBOR) << 5;
 }
 
 static uint32_t stream_alphabet_size(uint32_t stream) {

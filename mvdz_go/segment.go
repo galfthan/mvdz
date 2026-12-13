@@ -76,7 +76,7 @@ func (streams *segmentStreams) isStreamDone(stream int) bool {
 }
 
 func (streams *segmentStreams) hasEscape() bool {
-	return len(streams.blobs[streamEscapeLength]) > 0
+	return len(streams.blobs[streamRaw]) > 0
 }
 
 // walkSegment is false if the transform cannot represent the segment;
@@ -116,10 +116,15 @@ func walkTail(segment []byte, protocol protocolState) *segmentStreams {
 // FORMAT.md 6.6: the blob streams in id order.
 func collectBlobTokens(streams *segmentStreams) {
 	var blobBytes []byte
-	for _, blob := range streams.blobs {
+	var blobs []streamEntry
+	for stream, blob := range streams.blobs {
+		if len(blob) == 0 {
+			continue
+		}
 		blobBytes = append(blobBytes, blob...)
+		blobs = append(blobs, streamEntry{id: uint32(stream), len: uint32(len(blob))})
 	}
-	lzCode(blobBytes, lzParse(blobBytes), streams)
+	lzCode(blobBytes, lzParse(blobBytes), blobs, streams)
 }
 
 // maxBlobTotal is of the blob streams of a segment together, FORMAT.md 7.
@@ -224,8 +229,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if !isEncoded {
 			return nil, false
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(body)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(body))<<9)
 		bodies = append(bodies, body...)
 		entryCount++
 	}
@@ -233,8 +237,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if len(blob) == 0 {
 			continue
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(blob)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(blob))<<9)
 		entryCount++
 	}
 
@@ -388,17 +391,15 @@ func parseTransformHeader(coded []byte, rawLen uint32) (*transformHeader, error)
 	bodyTotal := uint64(0)
 	for index := range header.entries {
 		entry := &header.entries[index]
-		entry.id = fields.readUint32()
+		packed := fields.readUint32()
+		entry.id = packed & 511
 		if fields.isShort {
 			return nil, corrupt("stream table")
 		}
 		if entry.id >= streamCount {
 			return nil, corrupt("stream id")
 		}
-		entry.len = fields.readUint32()
-		if fields.isShort {
-			return nil, corrupt("stream table")
-		}
+		entry.len = packed >> 9
 		if entry.id < nextID {
 			return nil, corrupt("stream order")
 		}
@@ -449,7 +450,11 @@ func decodeTransform(coded []byte, header *transformHeader, rawLen uint32, model
 		rest = rest[entry.len:]
 	}
 
-	blobBytes, err := lzExpand(streams, int(header.blobTotal))
+	blobs := header.entries
+	for len(blobs) > 0 && blobs[0].id < firstBlobStream {
+		blobs = blobs[1:]
+	}
+	blobBytes, err := lzExpand(streams, int(header.blobTotal), blobs)
 	if err != nil {
 		return nil, err
 	}

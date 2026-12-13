@@ -6,6 +6,10 @@ type axisTrack struct {
 	residual       int16
 }
 
+func (track *axisTrack) context(axis int) uint16 {
+	return min(residualBucket(int32(track.residual)), 23) | min(residualBucket(track.velocity()), 23)<<5 | uint16(axis)<<10
+}
+
 func (track *axisTrack) velocity() int32 {
 	return int32(int16(track.last - track.previous))
 }
@@ -19,6 +23,13 @@ func (track *axisTrack) push(value uint16, residual int32) {
 // hold notes a value left out of its update: it did not change.
 func (track *axisTrack) hold() {
 	track.push(track.last, 0)
+}
+
+// isAfterJump is true after a value that missed its prediction by jump or
+// more: the velocity across a jump says nothing.
+func (track *axisTrack) isAfterJump(jump int32) bool {
+	residual := int32(track.residual)
+	return residual >= jump || residual <= -jump
 }
 
 func (track *axisTrack) predictLinear() uint16 {

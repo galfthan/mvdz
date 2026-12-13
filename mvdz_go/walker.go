@@ -59,7 +59,7 @@ func (walker *segmentWalker) frame() {
 	timeByte := walker.codeSymbol(streamTime, uint16(walker.lastType)|uint16(walker.lastTimeByte)<<8)
 	walker.lastTimeByte = timeByte
 	walker.time += uint32(timeByte)
-	frameType := walker.codeSymbol(streamType, uint16(walker.lastType)|uint16(min(timeByte, 32))<<8)
+	frameType := walker.codeSymbol(streamType, uint16(walker.lastType)|uint16(timeByte)<<8)
 	walker.lastType = frameType
 	walker.target = frameType >> 3
 
@@ -97,41 +97,25 @@ func (walker *segmentWalker) lengthPrefixed(frameType uint8, isHidden bool) {
 	binary.LittleEndian.PutUint32(walker.segment[offset:], walker.position-offset-4)
 }
 
-// escape copies the rest of a payload, which the walk does not model.
-func (walker *segmentWalker) escape() {
-	sourceLen := uint32(len(walker.payloadRest()))
-	var escapeLen uint32
-	for index := range 4 {
-		sourceByte := uint8(sourceLen >> (8 * index))
-		escapeLen |= uint32(walker.blobByte(streamEscapeLength, sourceByte)) << (8 * index)
-	}
-	walker.copyBlob(streamRaw, escapeLen)
-}
-
 // FORMAT.md 4.5
 func (walker *segmentWalker) payload(frameType uint8) {
 	walker.previousCommand = 0
 	walker.statPreviousIndex = 255
 	typeIndex := frameType & 7
-	previousFirstClass := commandClass(walker.firstCommandByType[typeIndex])
+	first := walker.firstCommandByType[typeIndex]
 	walker.firstCommandByType[typeIndex] = 255 // stays for an empty payload
 
 	for commandIndex := 0; walker.err == nil; commandIndex++ {
 		if commandIndex == 1 {
 			walker.firstCommandByType[typeIndex] = walker.previousCommand
 		}
-		var context uint16
-		if class := commandClass(walker.previousCommand); class == 15 {
-			context = 0x8000 | uint16(walker.previousCommand) | uint16(typeIndex)<<8 | uint16(min(commandIndex, 7))<<11
-		} else {
-			context = class | uint16(min(commandIndex, 15))<<4 | previousFirstClass<<8 | uint16(typeIndex)<<12
-		}
+		context := uint16(walker.previousCommand&31) | uint16(min(commandIndex, 15))<<5 | uint16(first&15)<<9 | uint16(typeIndex)<<13
 		command := walker.symbol(streamCommand, context, walker.sourceCommand())
 		if command == 255 {
 			return
 		}
 		if command == 0 {
-			walker.escape()
+			walker.copyCommandBody(streamRaw, 0)
 		} else {
 			walker.write(command)
 			walker.command(command)
@@ -142,11 +126,13 @@ func (walker *segmentWalker) payload(frameType uint8) {
 
 // FORMAT.md 4.2: only an encoder sizes the body; a decoder reads 0 as the source length.
 func (walker *segmentWalker) copyCommandBody(stream int, command uint8) {
-	const lengthContexts = 0xc000
-	sourceLen, _ := walker.protocol.commandBodySize(command, walker.payloadRest())
+	sourceLen := uint32(len(walker.payloadRest()))
+	if command != 0 {
+		sourceLen, _ = walker.protocol.commandBodySize(command, walker.payloadRest())
+	}
 	var bodyLen uint32
 	for index := range 3 {
-		context := lengthContexts | uint16(index)<<8 | uint16(command)
+		context := uint16(index)<<8 | uint16(command)
 		sourceByte := uint8(sourceLen >> (8 * index))
 		bodyLen |= uint32(walker.symbol(streamCommand, context, sourceByte)) << (8 * index)
 	}
@@ -166,8 +152,6 @@ func (walker *segmentWalker) command(command uint8) {
 		walker.sound()
 	case svcTempEntity:
 		walker.tempEntity()
-	case svcNails, svcNails2:
-		walker.copyCommandBody(streamNails, command)
 	case svcServerData:
 		start := walker.position
 		walker.copyCommandBody(streamGeneric+svcServerData, svcServerData)
@@ -186,11 +170,17 @@ func (walker *segmentWalker) updateStat() {
 
 // FORMAT.md 4.7
 func (walker *segmentWalker) playerInfo() {
+	const maxFrameAge = 15
 	number := walker.codeBlobByte(streamPlayerNumber)
 	player := &walker.players[number]
 	flags := walker.playerInfoFlags(player.flags)
-	frameContext := uint16(player.frame) | flags&(dfDead|dfGib)
+	frameContext := uint16(player.frame) | flags&(dfDead|dfGib) | uint16(player.frameAge)<<10
 	frame := walker.codeSymbolResidual(streamPlayerFrame, frameContext, player.frame)
+	if frame == player.frame {
+		player.frameAge = min(player.frameAge+1, maxFrameAge)
+	} else {
+		player.frameAge = 0
+	}
 
 	walker.playerOriginsAndAngles(player, flags)
 
@@ -314,7 +304,7 @@ func (walker *segmentWalker) entityDelta(word uint16) {
 // FORMAT.md 5.5
 func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent bool) {
 	if walker.protocol.hasFloatCoords() {
-		walker.floatOrigin(streamEntityFloatOrigin+axis, axis, isSent, &entity.floatOrigins[axis])
+		walker.floatOrigin(streamEntityFloatOrigin, axis, isSent, &entity.floatOrigins[axis])
 		return
 	}
 	track := &entity.origins[axis]
@@ -322,8 +312,13 @@ func (walker *segmentWalker) entityOrigin(entity *entityState, axis int, isSent 
 		track.hold()
 		return
 	}
-	context := min(residualBucket(int32(track.residual)), 17) | min(residualBucket(track.velocity()), 17)<<5
-	value, residual := walker.codeUint16(streamEntityOrigin+axis, context, track.predictLinear())
+	context := track.context(axis)
+	const entityOriginJump = 512
+	prediction := track.predictLinear()
+	if track.isAfterJump(entityOriginJump) {
+		prediction = track.last
+	}
+	value, residual := walker.codeUint16(streamEntityOrigin, context, prediction)
 	track.push(value, residual)
 }
 
@@ -439,7 +434,7 @@ func (walker *segmentWalker) hiddenPayload() {
 	for walker.err == nil {
 		switch walker.blobByte(streamHiddenTag, walker.sourceHiddenTag()) {
 		case 0:
-			walker.escape()
+			walker.copyCommandBody(streamRaw, 0)
 			continue
 		case 1:
 		case 2:
@@ -720,7 +715,7 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 	for axis := range 3 {
 		isSent := flags&(dfOrigin<<axis) != 0
 		if hasFloatCoords {
-			walker.floatOrigin(streamPlayerFloatOrigin+axis, axis, isSent, &player.floatOrigins[axis])
+			walker.floatOrigin(streamPlayerFloatOrigin, axis, isSent, &player.floatOrigins[axis])
 			continue
 		}
 		track := &player.origins[axis]
@@ -728,8 +723,13 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 			track.hold()
 			continue
 		}
-		context := min(residualBucket(int32(track.residual)), 19) | min(residualBucket(track.velocity()), 19)<<5
-		value, residual := walker.codeUint16(streamPlayerOrigin+axis, context, track.predictTimeScaled(now, before))
+		context := track.context(axis)
+		const playerOriginJump = 256
+		prediction := track.predictTimeScaled(now, before)
+		if track.isAfterJump(playerOriginJump) {
+			prediction = track.last
+		}
+		value, residual := walker.codeUint16(streamPlayerOrigin, context, prediction)
 		track.push(value, residual)
 	}
 	for axis := range 3 {
@@ -739,17 +739,15 @@ func (walker *segmentWalker) playerOriginsAndAngles(player *playerState, flags u
 			track.hold()
 			continue
 		}
-		context := min(residualBucket(int32(track.residual)), 23) | min(residualBucket(track.velocity()), 23)<<5
-		value, residual := walker.codeUint16(streamPlayerAngle+axis, context, track.predictTimeScaled(now, before))
+		context := track.context(axis)
+		value, residual := walker.codeUint16(streamPlayerAngle, context, track.predictTimeScaled(now, before))
 		track.push(value, residual)
 	}
 }
 
 // FORMAT.md 5.6
 func (walker *segmentWalker) usercmdGridAngle(axis int, track *axisTrack) {
-	context := min(residualBucket(int32(track.residual)), 23) |
-		min(residualBucket(track.velocity()), 23)<<5 |
-		uint16(axis)<<10
+	context := track.context(axis)
 	prediction := track.predictLinear()
 	sourceValue, _ := gridFromFloat32Bits(walker.peekUint32(0))
 	sourceResidual := int16(sourceValue - prediction)
@@ -762,6 +760,7 @@ func (walker *segmentWalker) usercmdGridAngle(axis int, track *axisTrack) {
 type playerState struct {
 	flags           uint16
 	frame           uint8
+	frameAge        uint8 // the player infos since frame last changed, FORMAT.md 4.7
 	weaponFrame     uint8
 	origins, angles [3]axisTrack // FORMAT.md 5.3 and 5.4
 	frameTimes      frameTimes
@@ -782,40 +781,4 @@ type entityState struct {
 	bits           uint8
 	origins        [3]axisTrack  // FORMAT.md 5.5
 	floatOrigins   [3]floatTrack // FORMAT.md 5.2
-}
-
-func commandClass(command uint8) uint16 {
-	switch command {
-	case 0:
-		return 0
-	case svcPlayerInfo:
-		return 1
-	case svcDeltaPacketEntities:
-		return 2
-	case svcPacketEntities:
-		return 3
-	case svcSound:
-		return 4
-	case svcTempEntity:
-		return 5
-	case svcUpdateStat:
-		return 6
-	case svcUpdateStatLong:
-		return 7
-	case svcPrint:
-		return 8
-	case svcSetInfo:
-		return 9
-	case svcUpdateFrags:
-		return 10
-	case svcUpdatePing:
-		return 11
-	case svcStuffText:
-		return 12
-	case svcNails, svcNails2:
-		return 13
-	case svcDamage:
-		return 14
-	}
-	return 15
 }

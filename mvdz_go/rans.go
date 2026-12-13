@@ -250,13 +250,41 @@ func (memory *tableMemory) reserve(size int64) error {
 	return nil
 }
 
-// previousBytes is each byte of a raw model under its context: the byte before it.
-func previousBytes(raw []byte) []codedValue {
-	values := make([]codedValue, len(raw))
+// metaContext is the context of byte index of a raw model under the meta
+// model, FORMAT.md 2.2: in a table the byte above and the byte before it,
+// else the byte before it. raw holds at least the bytes before index.
+func metaContext(raw []byte, index int, alphabetSize int) uint16 {
+	const (
+		tableContexts = 1 << 10
+		maxNeighbor   = 31
+	)
 	previous := uint8(0)
+	if index > 0 {
+		previous = raw[index-1]
+	}
+	if index < ownCountSize {
+		return uint16(previous)
+	}
+	tablesOffset := ownCountSize + 2*int64(binary.LittleEndian.Uint32(raw))
+	tableOffset := int64(index) - tablesOffset
+	if tableOffset < 0 {
+		return uint16(previous)
+	}
+	above, left := uint8(0), uint8(0)
+	if tableOffset >= int64(alphabetSize) {
+		above = raw[index-alphabetSize]
+	}
+	if tableOffset%int64(alphabetSize) != 0 {
+		left = previous
+	}
+	return tableContexts | uint16(min(above, maxNeighbor)) | uint16(min(left, maxNeighbor))<<5
+}
+
+// metaValues is each byte of a raw model under its context.
+func metaValues(raw []byte, alphabetSize int) []codedValue {
+	values := make([]codedValue, len(raw))
 	for index, symbol := range raw {
-		values[index] = codedValue{uint16(previous), int32(symbol)}
-		previous = symbol
+		values[index] = codedValue{metaContext(raw, index, alphabetSize), int32(symbol)}
 	}
 	return values
 }
@@ -272,14 +300,14 @@ type listedModel struct {
 func writeModelsBlock(models []listedModel) (body []byte, rawLen int, err error) {
 	metaTally := streamTally{alphabetSize: structuralAlphabetSize}
 	for _, listed := range models {
-		metaTally.add(previousBytes(listed.raw), false)
+		metaTally.add(metaValues(listed.raw, streamAlphabetSize(listed.stream)), false)
 	}
 	meta := metaTally.model(metaTableCost)
 	body = append(body, meta.raw...)
 	rawLen = len(meta.raw)
 	body = binary.LittleEndian.AppendUint32(body, uint32(len(models)))
 	for _, listed := range models {
-		coded, isCoded := encodeStream(meta, previousBytes(listed.raw), false)
+		coded, isCoded := encodeStream(meta, metaValues(listed.raw, streamAlphabetSize(listed.stream)), false)
 		if !isCoded {
 			return nil, 0, fmt.Errorf("%w: the meta model does not code a model", ErrInternal)
 		}
@@ -347,9 +375,10 @@ func readModelsBlock(body []byte, maxMemory int64) (*ransModels, error) {
 	errs := make([]error, len(entries))
 	inParallel(len(entries), func(index int) {
 		entry := entries[index]
-		raw, err := decodeRawModel(entry.coded, entry.rawLen, meta)
+		alphabetSize := streamAlphabetSize(int(entry.id))
+		raw, err := decodeRawModel(entry.coded, entry.rawLen, alphabetSize, meta)
 		if err == nil {
-			models[entry.id], err = newDecoderModel(raw, streamAlphabetSize(int(entry.id)), &memory)
+			models[entry.id], err = newDecoderModel(raw, alphabetSize, &memory)
 		}
 		errs[index] = err
 	})
@@ -361,20 +390,18 @@ func readModelsBlock(body []byte, maxMemory int64) (*ransModels, error) {
 	return models, nil
 }
 
-func decodeRawModel(coded []byte, rawLen uint32, meta *decoderModel) ([]byte, error) {
+func decodeRawModel(coded []byte, rawLen uint32, alphabetSize int, meta *decoderModel) ([]byte, error) {
 	decoder, err := newStreamDecoder(meta, coded)
 	if err != nil {
 		return nil, err
 	}
 	raw := make([]byte, rawLen)
-	previous := uint8(0)
 	for index := range raw {
-		symbol, isDecoded := decoder.symbol(uint16(previous))
+		symbol, isDecoded := decoder.symbol(metaContext(raw, index, alphabetSize))
 		if !isDecoded {
 			return nil, corrupt("model")
 		}
 		raw[index] = symbol
-		previous = symbol
 	}
 	if !decoder.isDone() {
 		return nil, corrupt("model")

@@ -99,7 +99,7 @@ fn transform_body(
         .collect();
     let blob_counts: Vec<(usize, usize)> =
         (blobs.iter()).map(|&(id, blob)| (id, blob.len())).collect();
-    let tokens = crate::lz::tokens(&blob_bytes);
+    let tokens = crate::lz::tokens(&blob_bytes, blob_counts.iter().copied());
     token_body(structural, &blob_counts, &tokens)
 }
 
@@ -183,7 +183,7 @@ fn token_models(
 
 /// A file whose only command loop escapes one command and walks the next, and its demo.
 fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    use crate::streams::{COMMAND, ESCAPE_LENGTH, RAW, TIME, TYPE};
+    use crate::streams::{COMMAND, RAW, TIME, TYPE};
     const DEM_ALL: u8 = 6;
     const SVC_NOP: u8 = 1;
     const ESCAPE: u8 = 0;
@@ -194,9 +194,9 @@ fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
         &[
             (TIME, &[0]),
             (TYPE, &[DEM_ALL]),
-            (COMMAND, &[ESCAPE, SVC_NOP, 0, 0, 0, END]),
+            (COMMAND, &[ESCAPE, 1, 0, 0, SVC_NOP, 0, 0, 0, END]),
         ],
-        &[(ESCAPE_LENGTH, &1u32.to_le_bytes()), (RAW, &[SVC_NOP])],
+        &[(RAW, &[SVC_NOP])],
     )?;
     Ok((one_segment(&demo, &body)?, demo))
 }
@@ -271,8 +271,8 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
         "one bit of the header's CRC-32 flipped",
     );
     let mut edited_file = base.clone();
-    edited_file[4] = 4;
-    add("version", edited_file, "version 4");
+    edited_file[4] = 2;
+    add("version", edited_file, "version 2");
     add(
         "entity-word-zero",
         entity_word(1, 1 << 7)?.0,
@@ -422,7 +422,7 @@ fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()>
     add(
         "table-id",
         with_table(&edited),
-        "a blob stream with id 315, past the last",
+        "a blob stream with id 303, past the last",
     );
     let mut edited = table.clone();
     edited.entries[last_blob].0 = table.entries[blob_at[blob_at.len() - 2]].0;
@@ -523,12 +523,13 @@ fn blob_tokens(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> 
             "a match of 9 bytes where 3 are left",
         ),
     ] {
-        let tokens = crate::lz::code(demo, &tokens);
+        let tokens = crate::lz::code(demo, &tokens, [(TAIL, demo.len())].into_iter());
         let body = token_body(&[], &[(TAIL, demo.len())], &tokens)?;
         add(name, one_segment(demo, &body)?, how);
     }
     let longer = b"aaaaa";
-    let body = token_body(&[], &[(TAIL, longer.len())], &crate::lz::tokens(longer))?;
+    let tail = [(TAIL, longer.len())];
+    let body = token_body(&[], &tail, &crate::lz::tokens(longer, tail.into_iter()))?;
     add(
         "tail-long",
         one_segment(demo, &body)?,
@@ -660,7 +661,7 @@ fn models_block(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()>
     // three literals: the lengths' model has one table with one symbol, which has every
     // slot whatever its count, so only the limit refuses the file
     let literals = b"abc";
-    let tokens = crate::lz::tokens(literals);
+    let tokens = crate::lz::tokens(literals, [(TAIL, literals.len())].into_iter());
     let (literal_models, body) = token_models(&[], &[(TAIL, literals.len())], &tokens)?;
     let mut raw_models: Vec<(usize, Vec<u8>)> = (literal_models.iter().enumerate())
         .filter_map(|(stream, model)| Some((stream, model.as_ref()?.raw().to_vec())))
@@ -1380,6 +1381,7 @@ fn lz_tokens_text() -> String {
         b"abcXabc",
         b"abcdXabcdYabcd",
         b"aaaaaaaaaa",
+        b"abcdXbcdefgYabcdefg",
         b"\\name\\alice\\team\\red\\name\\bob\\team\\red\\name\\alice\\team\\blue",
     ]
     .map(<[u8]>::to_vec)

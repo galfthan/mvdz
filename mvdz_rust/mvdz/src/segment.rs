@@ -9,8 +9,8 @@ use crate::parallel::parallel_map;
 use crate::protocol::{FrameAt, FrameRun, ProtocolState, frame_at, frame_len, frame_run};
 use crate::rans;
 use crate::streams::{
-    ESCAPE_LENGTH, FIRST_BLOB_STREAM, LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL, STREAM_COUNT, TAIL,
-    is_blob, is_structural,
+    FIRST_BLOB_STREAM, LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL, RAW, STREAM_COUNT, TAIL, is_blob,
+    is_structural,
 };
 use crate::walker::{SegmentIo, SegmentWalker};
 use std::io::{self, Read};
@@ -116,7 +116,10 @@ pub(crate) struct Walked {
 impl Walked {
     fn new(walked: Streams<'_, true>, raw_len: usize, protocol: ProtocolState) -> Self {
         let blob_bytes: Vec<u8> = (walked.encode_blobs.iter()).flatten().copied().collect();
-        let tokens = lz::tokens(&blob_bytes);
+        let blobs = (walked.encode_blobs.iter().enumerate())
+            .filter(|(_, blob)| !blob.is_empty())
+            .map(|(stream, blob)| (stream, blob.len()));
+        let tokens = lz::tokens(&blob_bytes, blobs);
         let mut streams: Vec<rans::StreamSymbols> = (walked.writers.into_iter())
             .map(rans::StreamWriter::finish)
             .collect();
@@ -132,7 +135,7 @@ impl Walked {
     }
 
     pub(crate) fn has_escape(&self) -> bool {
-        !self.blobs[ESCAPE_LENGTH].is_empty()
+        !self.blobs[RAW].is_empty()
     }
 }
 
@@ -295,12 +298,10 @@ pub(crate) fn encode_transform(
     let entry_count = coded_streams.len() + blobs.len();
     write_transform_fields(&mut out, walked.start_protocol, entry_count);
     for coded in &coded_streams {
-        write_usize(&mut out, coded.stream);
-        write_usize(&mut out, coded.body.len());
+        write_usize(&mut out, coded.stream | coded.body.len() << 9);
     }
     for &stream in &blobs {
-        write_usize(&mut out, stream);
-        write_usize(&mut out, walked.blobs[stream].len());
+        write_usize(&mut out, stream | walked.blobs[stream].len() << 9);
     }
     for coded in &coded_streams {
         out.extend_from_slice(&coded.body);
@@ -468,11 +469,12 @@ pub(crate) fn parse_transform_header(body: &[u8], raw_len: usize) -> Result<Tran
     let mut bodies_len = 0usize;
     let mut blob_total = 0usize;
     for _ in 0..entry_count {
-        let id = read_usize(&mut rest).ok_or(table_error)?;
+        let entry = read_usize(&mut rest).ok_or(table_error)?;
+        let id = entry & 511;
         if id >= STREAM_COUNT {
             return corrupt("stream id");
         }
-        let len = read_usize(&mut rest).ok_or(table_error)?;
+        let len = entry >> 9;
         if is_blob(id) {
             blob_total = blob_total.checked_add(len).ok_or(table_error)?;
         } else {
@@ -533,7 +535,10 @@ pub(crate) fn decode_transform(
             decoders[entry.id] = rans::StreamDecoder::new(body, model)?;
         }
     }
-    let blob_bytes = lz::expand(&mut decoders, transform_header.blob_total)?;
+    let blobs = (transform_header.entries.iter())
+        .filter(|entry| is_blob(entry.id))
+        .map(|entry| (entry.id, entry.len));
+    let blob_bytes = lz::expand(&mut decoders, transform_header.blob_total, blobs)?;
     // the literals are checked with the other streams, after the walk
     let are_blob_tokens_done = decoders[LZ_LENGTH].is_done() && decoders[LZ_DISTANCE].is_done();
     if !are_blob_tokens_done {
@@ -576,7 +581,7 @@ fn walk_decode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::streams::{COMMAND, ENTITY_BITS, RAW, USERCMD, USERCMD_ANGLE, is_numeric};
+    use crate::streams::{COMMAND, ENTITY_BITS, USERCMD, USERCMD_ANGLE, is_numeric};
     use anyhow::Context as _;
     use pretty_assertions::assert_eq;
 
@@ -712,17 +717,15 @@ mod tests {
         let payload_len = (payload.len() as u32).to_le_bytes();
         let raw = [&[0, DEM_ALL][..], &payload_len, &payload].concat();
         let (mut walked, _) = walk(&raw, ProtocolState::default()).context("the demo walks")?;
-        let command_after_escape_context = 1 << 4 | u16::from(DEM_ALL) << 12;
         let commands = &mut walked.streams[COMMAND];
-        let first_command_length = 1..4;
-        commands.symbols.drain(first_command_length.clone());
-        commands.contexts.drain(first_command_length);
-        commands.symbols[0] = 0;
-        commands.contexts[1] = command_after_escape_context;
-        walked.blobs[ESCAPE_LENGTH] = 1u32.to_le_bytes().to_vec();
+        commands.symbols[..4].copy_from_slice(&[0, 1, 0, 0]);
+        commands.contexts[1..4].copy_from_slice(&[0, 1 << 8, 2 << 8]);
+        commands.contexts[4] = 1 << 5 | u16::from(DEM_ALL) << 13;
         walked.blobs[RAW] = vec![SVC_NOP];
         let blob_bytes: Vec<u8> = walked.blobs.iter().flatten().copied().collect();
-        let tokens = lz::tokens(&blob_bytes);
+        let blobs = blob_ids(&walked).into_iter();
+        let blobs = blobs.map(|stream| (stream, walked.blobs[stream].len()));
+        let tokens = lz::tokens(&blob_bytes, blobs);
         walked.streams[LZ_LITERAL] = tokens.literals;
         walked.streams[LZ_LENGTH] = tokens.lengths;
         walked.streams[LZ_DISTANCE] = tokens.distances;
@@ -808,8 +811,7 @@ mod tests {
                 write_usize(&mut body, field);
             }
             for &(id, count) in blob_streams {
-                write_usize(&mut body, id);
-                write_usize(&mut body, count);
+                write_usize(&mut body, id | count << 9);
             }
             parse_transform_header(&body, raw_len).map(|_| ())
         };

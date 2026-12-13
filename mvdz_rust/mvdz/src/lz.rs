@@ -6,12 +6,12 @@ use crate::error::{Error, Result};
 use crate::math::bucket;
 use crate::memory::try_with_capacity;
 use crate::rans::{StreamDecoder, StreamSymbols, StreamWriter};
-use crate::streams::{LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL};
+use crate::streams::{FIRST_BLOB_STREAM, LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL};
 
 /// The blob bytes of one segment as the encoder codes them.
 #[derive(Debug)]
 pub(crate) struct Tokens {
-    /// Each under the byte before it, 0 before the first byte.
+    /// Each under the byte before it, 0 before the first byte, and its blob class.
     pub(crate) literals: StreamSymbols,
     /// One per token, 0 for a literal.
     pub(crate) lengths: StreamSymbols,
@@ -25,33 +25,40 @@ pub(crate) enum Token {
     Match { len: usize, distance: usize },
 }
 
-pub(crate) fn tokens(bytes: &[u8]) -> Tokens {
-    code(bytes, &parse(bytes))
+/// `blobs`: the id and length of each blob stream that makes up `bytes`, in order.
+pub(crate) fn tokens(bytes: &[u8], blobs: impl Iterator<Item = (usize, usize)>) -> Tokens {
+    code(bytes, &parse(bytes), blobs)
 }
 
 /// `tokens` as their streams code them; `bytes` is what they expand to.
-pub(crate) fn code(bytes: &[u8], tokens: &[Token]) -> Tokens {
+pub(crate) fn code(
+    bytes: &[u8],
+    tokens: &[Token],
+    blobs: impl Iterator<Item = (usize, usize)>,
+) -> Tokens {
+    let mut classes = BlobClasses::new(blobs);
     let mut literals = StreamWriter::default();
     let mut lengths = StreamWriter::default();
     let mut distances = StreamWriter::default();
     let mut position = 0usize;
     let mut previous_len = 0;
     for &token in tokens {
+        let class = classes.at(position);
         let len = match token {
             Token::Literal(byte) => {
                 let before = position.checked_sub(1).and_then(|before| bytes.get(before));
                 let previous_byte = before.copied().unwrap_or(0);
-                literals.push_symbol(u32::from(previous_byte), byte);
+                literals.push_symbol(u32::from(previous_byte) | class << 8, byte);
                 position += 1;
                 0
             }
             Token::Match { len, distance } => {
-                distances.push_value(bucket_context(len), coded_value(distance));
+                distances.push_value(bucket_context(len) | class << 6, coded_value(distance));
                 position += len;
                 len
             }
         };
-        lengths.push_value(bucket_context(previous_len), coded_value(len));
+        lengths.push_value(bucket_context(previous_len) | class << 6, coded_value(len));
         previous_len = len;
     }
     Tokens {
@@ -61,75 +68,58 @@ pub(crate) fn code(bytes: &[u8], tokens: &[Token]) -> Tokens {
     }
 }
 
-/// The canonical parse (FORMAT.md 8): greedy, the longest of at most `MAX_CHAIN`
-/// earlier positions with the same hash, the nearest of equally long ones.
+/// The canonical parse (FORMAT.md 8): the longest of at most `MAX_CHAIN` earlier
+/// positions with the same hash, the nearest of equally long ones; a literal instead
+/// where the next position has a longer match.
 pub(crate) fn parse(bytes: &[u8]) -> Vec<Token> {
     const MIN_MATCH: usize = 4;
-    const MAX_CHAIN: usize = 32;
-    const HASH_BITS: u32 = 15;
-    const NONE: u32 = u32::MAX;
-    let hash = |position: usize| -> Option<usize> {
-        let first_four = bytes.get(position..)?.first_chunk::<4>()?;
-        let product = u32::from_le_bytes(*first_four).wrapping_mul(0x9E37_79B1);
-        Some((product >> (32 - HASH_BITS)) as usize)
-    };
-    // the latest position of each hash, and for each position the one before it
-    let mut latest = vec![NONE; 1 << HASH_BITS];
-    let mut earlier = vec![NONE; bytes.len()];
+    let mut chains = Chains::new(bytes);
     let mut tokens = Vec::new();
     let mut position = 0;
     while position < bytes.len() {
-        let (mut best_len, mut best_start) = (0, 0);
-        let mut candidate = hash(position).map_or(NONE, |slot| latest[slot]);
-        let mut steps = 0;
-        while candidate != NONE && steps < MAX_CHAIN {
-            let start = candidate as usize;
-            let len = common_prefix_len(&bytes[start..], &bytes[position..]);
-            if len > best_len {
-                (best_len, best_start) = (len, start);
-            }
-            candidate = earlier[start];
-            steps += 1;
-        }
-        let advance = if best_len >= MIN_MATCH {
-            tokens.push(Token::Match {
-                len: best_len,
-                distance: position - best_start,
-            });
-            best_len
-        } else {
+        let (len, start) = chains.longest_match(position);
+        chains.insert(position);
+        let is_match = len >= MIN_MATCH && chains.longest_match(position + 1).0 <= len;
+        if !is_match {
             tokens.push(Token::Literal(bytes[position]));
-            1
-        };
-        let covered = earlier.iter_mut().enumerate().skip(position).take(advance);
-        for (covered_position, earlier_position) in covered {
-            if let Some(slot) = hash(covered_position) {
-                *earlier_position = latest[slot];
-                latest[slot] = covered_position as u32;
-            }
+            position += 1;
+            continue;
         }
-        position += advance;
+        tokens.push(Token::Match {
+            len,
+            distance: position - start,
+        });
+        for covered_position in position + 1..position + len {
+            chains.insert(covered_position);
+        }
+        position += len;
     }
     tokens
 }
 
 /// The `len` blob bytes of a segment from its tokens; `decoders` by stream id.
-pub(crate) fn expand(decoders: &mut [StreamDecoder], len: usize) -> Result<Vec<u8>> {
+pub(crate) fn expand(
+    decoders: &mut [StreamDecoder],
+    len: usize,
+    blobs: impl Iterator<Item = (usize, usize)>,
+) -> Result<Vec<u8>> {
     let corrupt = Error::Corrupt("blob tokens");
+    let mut classes = BlobClasses::new(blobs);
     let mut bytes: Vec<u8> = try_with_capacity(len)?;
     let mut previous_len = 0;
     while bytes.len() < len {
+        let class = classes.at(bytes.len());
         let token_len = decoders[LZ_LENGTH]
-            .value(bucket_context(previous_len))
+            .value(bucket_context(previous_len) | class << 6)
             .ok_or(corrupt)?;
         let token_len = usize::try_from(token_len).map_err(|_| corrupt)?;
         if token_len == 0 {
             let previous_byte = bytes.last().copied().unwrap_or(0);
-            let literal = decoders[LZ_LITERAL].symbol(u32::from(previous_byte));
+            let literal = decoders[LZ_LITERAL].symbol(u32::from(previous_byte) | class << 8);
             bytes.push(literal.ok_or(corrupt)?);
         } else {
             let distance = decoders[LZ_DISTANCE]
-                .value(bucket_context(token_len))
+                .value(bucket_context(token_len) | class << 6)
                 .ok_or(corrupt)?;
             let distance = usize::try_from(distance).map_err(|_| corrupt)?;
             let is_inside =
@@ -145,6 +135,89 @@ pub(crate) fn expand(decoders: &mut [StreamDecoder], len: usize) -> Result<Vec<u
         previous_len = token_len;
     }
     Ok(bytes)
+}
+
+/// Which blob stream a blob byte belongs to, part of the context of its token.
+struct BlobClasses<I> {
+    blobs: I,
+    end: usize,
+    class: u32,
+}
+
+impl<I: Iterator<Item = (usize, usize)>> BlobClasses<I> {
+    fn new(blobs: I) -> Self {
+        Self {
+            blobs,
+            end: 0,
+            class: 0,
+        }
+    }
+
+    /// The class of the blob byte at `position`, which never goes back.
+    fn at(&mut self, position: usize) -> u32 {
+        const MAX_CLASS: usize = 255;
+        while position >= self.end {
+            let Some((stream, len)) = self.blobs.next() else {
+                break;
+            };
+            self.end += len;
+            self.class = (stream - FIRST_BLOB_STREAM).min(MAX_CLASS) as u32;
+        }
+        self.class
+    }
+}
+
+/// The earlier positions of the encoder's parse, by the hash of their four bytes.
+struct Chains<'a> {
+    bytes: &'a [u8],
+    /// The latest position of each hash.
+    latest: Vec<u32>,
+    /// For each position the one before it with the same hash.
+    earlier: Vec<u32>,
+}
+
+impl<'a> Chains<'a> {
+    const HASH_BITS: u32 = 15;
+    const NONE: u32 = u32::MAX;
+
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            latest: vec![Self::NONE; 1 << Self::HASH_BITS],
+            earlier: vec![Self::NONE; bytes.len()],
+        }
+    }
+
+    fn hash(&self, position: usize) -> Option<usize> {
+        let first_four = self.bytes.get(position..)?.first_chunk::<4>()?;
+        let product = u32::from_le_bytes(*first_four).wrapping_mul(0x9E37_79B1);
+        Some((product >> (32 - Self::HASH_BITS)) as usize)
+    }
+
+    fn insert(&mut self, position: usize) {
+        if let Some(slot) = self.hash(position) {
+            self.earlier[position] = self.latest[slot];
+            self.latest[slot] = position as u32;
+        }
+    }
+
+    /// The length and start of the longest match of `position`, 0 without one.
+    fn longest_match(&self, position: usize) -> (usize, usize) {
+        const MAX_CHAIN: usize = 32;
+        let (mut best_len, mut best_start) = (0, 0);
+        let mut candidate = (self.hash(position)).map_or(Self::NONE, |slot| self.latest[slot]);
+        let mut steps = 0;
+        while candidate != Self::NONE && steps < MAX_CHAIN {
+            let start = candidate as usize;
+            let len = common_prefix_len(&self.bytes[start..], &self.bytes[position..]);
+            if len > best_len {
+                (best_len, best_start) = (len, start);
+            }
+            candidate = self.earlier[start];
+            steps += 1;
+        }
+        (best_len, best_start)
+    }
 }
 
 fn bucket_context(value: usize) -> u32 {
@@ -186,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_is_greedy_and_takes_the_nearest_of_equal_matches() {
+    fn parse_takes_the_longest_match_the_nearest_of_equal_ones() {
         let literals =
             |text: &[u8]| -> Vec<Token> { text.iter().map(|&byte| Token::Literal(byte)).collect() };
         // "abcd" occurs twice before the last one: the nearer start wins
@@ -208,6 +281,13 @@ mod tests {
             distance: 1,
         });
         assert_eq!(parse(b"aaaaaaaaaa"), expected);
+        // the next position has a longer match: a literal first
+        let mut expected = literals(b"abcdXbcdefgYa");
+        expected.push(Token::Match {
+            len: 6,
+            distance: 8,
+        });
+        assert_eq!(parse(b"abcdXbcdefgYabcdefg"), expected);
         // three equal bytes are under the shortest match
         assert_eq!(parse(b"abcXabc"), literals(b"abcXabc"));
         assert_eq!(parse(b""), Vec::new());

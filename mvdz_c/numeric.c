@@ -21,6 +21,11 @@ static int32_t axis_track_velocity(const axis_track *track) {
     return (int16_t)(track->last - track->previous);
 }
 
+static uint32_t axis_track_context(const axis_track *track, uint32_t axis) {
+    return min_uint32(residual_bucket(track->residual), 23) |
+           min_uint32(residual_bucket(axis_track_velocity(track)), 23) << 5 | axis << 10;
+}
+
 static void axis_track_push(axis_track *track, uint16_t value, int32_t residual) {
     track->previous = track->last;
     track->last = value;
@@ -30,6 +35,12 @@ static void axis_track_push(axis_track *track, uint16_t value, int32_t residual)
 /* Notes a value left out of its update: it did not change. */
 static void axis_track_hold(axis_track *track) {
     axis_track_push(track, track->last, 0);
+}
+
+/* True after a value that missed its prediction by jump or more: the velocity across
+ * a jump says nothing. */
+static bool axis_track_is_after_jump(const axis_track *track, int32_t jump) {
+    return track->residual >= jump || track->residual <= -jump;
 }
 
 static uint16_t axis_track_predict_linear(const axis_track *track) {

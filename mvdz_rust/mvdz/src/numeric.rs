@@ -1,6 +1,6 @@
 //! The prediction state of the numeric fields (FORMAT.md 5).
 
-use crate::math::div_round;
+use crate::math::{clamped_bucket, div_round};
 
 /// One player's or entity's last 16-bit values on one axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -11,8 +11,14 @@ pub(crate) struct AxisTrack {
 }
 
 impl AxisTrack {
+    pub(crate) fn context(self, axis: usize) -> u32 {
+        clamped_bucket(self.residual(), 23)
+            | clamped_bucket(self.velocity(), 23) << 5
+            | (axis as u32) << 10
+    }
+
     #[inline(always)]
-    pub(crate) fn velocity(self) -> i32 {
+    fn velocity(self) -> i32 {
         i32::from(self.last.wrapping_sub(self.previous).cast_signed())
     }
     #[inline(always)]
@@ -20,7 +26,7 @@ impl AxisTrack {
         self.last
     }
     #[inline(always)]
-    pub(crate) fn residual(self) -> i32 {
+    fn residual(self) -> i32 {
         i32::from(self.residual)
     }
     /// `residual`: of a 16-bit field, so it fits 16 bits.
@@ -34,6 +40,12 @@ impl AxisTrack {
     #[inline(always)]
     pub(crate) fn hold(&mut self) {
         self.push(self.last, 0);
+    }
+    /// The value after one that missed its prediction by `jump` or more: the velocity
+    /// across a jump says nothing.
+    #[inline(always)]
+    pub(crate) fn is_after_jump(self, jump: i32) -> bool {
+        self.residual().abs() >= jump
     }
     #[inline(always)]
     pub(crate) fn predict_linear(self) -> u16 {

@@ -561,16 +561,51 @@ pub(crate) fn file_model(models: Option<&Models>, stream: usize) -> Result<&Deco
         .ok_or(Error::Corrupt("stream without a model"))
 }
 
-/// The context of each byte of a raw model under the meta model: the byte before it, 0
-/// before the first.
-fn previous_bytes(raw_model: &[u8]) -> Vec<u16> {
-    let before_first = [0u16];
-    let previous = raw_model.iter().map(|&byte| u16::from(byte));
-    before_first
-        .into_iter()
-        .chain(previous)
-        .take(raw_model.len())
+/// The context of byte `index` of a raw model under the meta model (FORMAT.md 2.2): in a
+/// table the byte above and the byte before it, else the byte before it. `raw_model`
+/// holds at least the bytes before `index`.
+fn meta_context(raw_model: &[u8], index: usize, alphabet_size: usize) -> u16 {
+    const TABLE_CONTEXTS: u16 = 1 << 10;
+    const MAX_NEIGHBOR: u8 = 31;
+    let byte_before = |distance: usize| -> u8 {
+        let before = index.checked_sub(distance);
+        before.map_or(0, |before| raw_model[before])
+    };
+    let tables_offset = raw_model
+        .first_chunk::<4>()
+        .map_or(usize::MAX, |own_count| {
+            let contexts_len = (u32::from_le_bytes(*own_count) as usize).saturating_mul(2);
+            contexts_len.saturating_add(4)
+        });
+    let Some(table_offset) = index.checked_sub(tables_offset) else {
+        return u16::from(byte_before(1));
+    };
+    let is_first_table = table_offset < alphabet_size;
+    let is_first_symbol = table_offset % alphabet_size == 0;
+    let above = if is_first_table {
+        0
+    } else {
+        byte_before(alphabet_size)
+    };
+    let left = if is_first_symbol { 0 } else { byte_before(1) };
+    TABLE_CONTEXTS | u16::from(above.min(MAX_NEIGHBOR)) | u16::from(left.min(MAX_NEIGHBOR)) << 5
+}
+
+fn meta_contexts(raw_model: &[u8], alphabet_size: usize) -> Vec<u16> {
+    (0..raw_model.len())
+        .map(|index| meta_context(raw_model, index, alphabet_size))
         .collect()
+}
+
+/// `None`: a blob stream, which has no model.
+fn alphabet_size(stream: usize) -> Option<usize> {
+    if is_structural(stream) {
+        Some(STRUCTURAL_ALPHABET_SIZE)
+    } else if is_numeric(stream) {
+        Some(NUMERIC_ALPHABET_SIZE)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -584,15 +619,19 @@ pub(crate) struct ModelsBlock {
 /// ascending) coded under it.
 pub(crate) fn write_models_block(raw_models: &[(usize, &[u8])]) -> Result<ModelsBlock> {
     let mut tally = Tally::new(STRUCTURAL_ALPHABET_SIZE);
-    for (_, raw_model) in raw_models {
-        tally.add(raw_model, &previous_bytes(raw_model));
+    let no_model = Error::Internal("a model of a blob stream");
+    let mut contexts = Vec::new();
+    for &(stream, raw_model) in raw_models {
+        let alphabet_size = alphabet_size(stream).ok_or(no_model)?;
+        contexts.push(meta_contexts(raw_model, alphabet_size));
+        tally.add(raw_model, &contexts[contexts.len() - 1]);
     }
     let meta = tally.meta_model();
     let mut body = meta.raw.clone();
     let mut raw_len = meta.raw.len();
     write_usize(&mut body, raw_models.len());
-    for &(stream, raw_model) in raw_models {
-        let coded = pack_body(&meta, raw_model, &previous_bytes(raw_model), &[])
+    for (&(stream, raw_model), contexts) in raw_models.iter().zip(&contexts) {
+        let coded = pack_body(&meta, raw_model, contexts, &[])
             .ok_or(Error::Internal("the meta model does not code a model"))?;
         write_usize(&mut body, stream);
         write_usize(&mut body, raw_model.len());
@@ -632,13 +671,7 @@ pub(crate) fn read_models_block(body: &[u8], threads: usize, max_memory: u64) ->
         if entries.last().is_some_and(|previous| stream <= previous.0) {
             return Err(corrupt);
         }
-        let alphabet_size = if is_structural(stream) {
-            STRUCTURAL_ALPHABET_SIZE
-        } else if is_numeric(stream) {
-            NUMERIC_ALPHABET_SIZE
-        } else {
-            return Err(corrupt);
-        };
+        let alphabet_size = alphabet_size(stream).ok_or(corrupt)?;
         let raw_len = read_usize(&mut rest).ok_or(corrupt)?;
         raw_total += raw_len as u64;
         let coded = read_length_prefixed(&mut rest).ok_or(corrupt)?;
@@ -652,7 +685,7 @@ pub(crate) fn read_models_block(body: &[u8], threads: usize, max_memory: u64) ->
         return Err(Error::Corrupt("models size"));
     }
     let built = parallel_map(threads, &entries, |&(_, alphabet_size, raw_len, coded)| {
-        let raw_model = decode_raw_model(coded, raw_len, &meta)?;
+        let raw_model = decode_raw_model(coded, raw_len, alphabet_size, &meta)?;
         read_model(&raw_model, alphabet_size, &table_memory)
     });
     let mut models: Models = Vec::from_fn(STREAM_COUNT, |_| None);
@@ -662,14 +695,18 @@ pub(crate) fn read_models_block(body: &[u8], threads: usize, max_memory: u64) ->
     Ok(models)
 }
 
-fn decode_raw_model(coded: &[u8], raw_len: usize, meta: &DecoderModel) -> Result<Vec<u8>> {
+fn decode_raw_model(
+    coded: &[u8],
+    raw_len: usize,
+    alphabet_size: usize,
+    meta: &DecoderModel,
+) -> Result<Vec<u8>> {
     let corrupt = Error::Corrupt("model");
     let mut decoder = StreamDecoder::new(coded, meta)?;
     let mut raw_model = try_with_capacity(raw_len)?;
-    let mut previous_byte = 0;
-    for _ in 0..raw_len {
-        previous_byte = decoder.symbol(u32::from(previous_byte)).ok_or(corrupt)?;
-        raw_model.push(previous_byte);
+    for index in 0..raw_len {
+        let context = meta_context(&raw_model, index, alphabet_size);
+        raw_model.push(decoder.symbol(u32::from(context)).ok_or(corrupt)?);
     }
     if !decoder.is_done() {
         return Err(corrupt);
@@ -879,6 +916,37 @@ mod tests {
         let file_model = tally.file_model();
         let model = read_model(&file_model.raw, alphabet_size, &TableMemory::new(u64::MAX))?;
         Ok((file_model, model))
+    }
+
+    #[test]
+    fn meta_context_of_a_table_byte_is_the_byte_above_and_the_byte_before() {
+        const TABLE: u16 = 1 << 10;
+        let own_count = 1u32.to_le_bytes();
+        let own_context = [200, 7];
+        let fallback = [40, 3, 9];
+        let own = [5, 6, 0];
+        let raw_model = [&own_count[..], &own_context, &fallback, &own].concat();
+        let contexts = meta_contexts(&raw_model, fallback.len());
+        let expected = [
+            // the count and the context: the byte before
+            0,
+            1,
+            0,
+            0,
+            0,
+            200,
+            // the fallback table: nothing above, nothing before its first symbol
+            TABLE,
+            TABLE | 31 << 5,
+            TABLE | 3 << 5,
+            // the own table
+            TABLE | 31,
+            TABLE | 3 | 5 << 5,
+            TABLE | 9 | 6 << 5,
+        ];
+        assert_eq!(contexts, expected);
+        // an own count past the bytes: no table
+        assert_eq!(meta_context(&[255; 8], 7, 3), 255);
     }
 
     #[test]
