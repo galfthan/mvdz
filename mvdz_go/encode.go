@@ -237,7 +237,7 @@ func startsLikeMVD(firstSegment []byte) bool {
 		return false
 	}
 	streams, _, isWalked := walkSegment(firstSegment[:firstLen], protocolState{})
-	if isWalked && !streams.hasEscape() {
+	if isWalked && !streams.hasEscapeOrTail() {
 		return true
 	}
 	return frameRun(firstSegment[firstLen:]) == frameYes

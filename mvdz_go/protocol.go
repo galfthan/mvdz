@@ -1,9 +1,6 @@
 package mvdz
 
-import (
-	"encoding/binary"
-	"math/bits"
-)
+import "encoding/binary"
 
 const (
 	protocolVersion     = 28
@@ -71,20 +68,11 @@ const (
 	sndAttenuation = 1 << 14
 	sndVolume      = 1 << 15
 
-	teSpike          = 0
-	teSuperSpike     = 1
-	teGunshot        = 2
-	teExplosion      = 3
-	teTarExplosion   = 4
-	teLightning1     = 5
-	teLightning2     = 6
-	teWizSpike       = 7
-	teKnightSpike    = 8
-	teLightning3     = 9
-	teLavaSplash     = 10
-	teTeleport       = 11
-	teBlood          = 12
-	teLightningBlood = 13
+	teGunshot    = 2
+	teLightning1 = 5
+	teLightning2 = 6
+	teLightning3 = 9
+	teBlood      = 12
 
 	// Bits of the entity word and its U_MORE_BITS byte.
 	uAngle1      = 1 << 0
@@ -119,8 +107,6 @@ const (
 	dfGib         = 1 << 9
 	dfWeaponFrame = 1 << 10
 	dfModel       = 1 << 11
-	originFlags   = dfOrigin | dfOrigin<<1 | dfOrigin<<2
-	angleFlags    = dfAngles | dfAngles<<1 | dfAngles<<2
 )
 
 var (
@@ -195,17 +181,6 @@ func (protocol *protocolState) commandBodySize(command uint8, body []byte) (uint
 	case svcNop, svcKilledMonster, svcFoundSecret, svcSmallKick, svcBigKick:
 	case svcDisconnect, svcStuffText, svcCenterPrint, svcFinale:
 		fields.skipCString()
-	case svcUpdateStat:
-		fields.skip(2)
-	case svcSound:
-		channel := fields.readUint16()
-		if channel&sndVolume != 0 {
-			fields.skip(1)
-		}
-		if channel&sndAttenuation != 0 {
-			fields.skip(1)
-		}
-		fields.skip(1 + 3*protocol.coordSize())
 	case svcPrint:
 		fields.skip(1)
 		fields.skipCString()
@@ -229,22 +204,8 @@ func (protocol *protocolState) commandBodySize(command uint8, body []byte) (uint
 		fields.skip(2 + 3*protocol.coordSize())
 	case svcSpawnStatic:
 		fields.skip(4 + 3*(protocol.coordSize()+protocol.angleSize()))
-	case svcFTESpawnStatic2, svcFTESpawnBaseline2:
-		protocol.skipEntityDelta(&fields)
 	case svcSpawnBaseline:
 		fields.skip(2 + 4 + 3*(protocol.coordSize()+protocol.angleSize()))
-	case svcTempEntity:
-		switch fields.readUint8() {
-		case teLightning1, teLightning2, teLightning3:
-			fields.skip(2 + 6*protocol.coordSize())
-		case teSpike, teSuperSpike, teExplosion, teTarExplosion, teWizSpike, teKnightSpike,
-			teLavaSplash, teTeleport, teLightningBlood:
-			fields.skip(3 * protocol.coordSize())
-		case teGunshot, teBlood:
-			fields.skip(1 + 3*protocol.coordSize())
-		default:
-			return 0, false
-		}
 	case svcSetPause, svcCDTrack, svcChokeCount:
 		fields.skip(1)
 	case svcSpawnStaticSound:
@@ -266,14 +227,6 @@ func (protocol *protocolState) commandBodySize(command uint8, body []byte) (uint
 		if size > 0 {
 			fields.skip(uint32(size))
 		}
-	case svcPlayerInfo:
-		fields.skip(1)
-		flags := fields.readUint16()
-		fields.skip(1)
-		originCount := uint32(bits.OnesCount16(flags & originFlags))
-		angleCount := uint32(bits.OnesCount16(flags & angleFlags))
-		fields.skip(originCount*protocol.coordSize() + angleCount*2)
-		fields.skip(uint32(bits.OnesCount16(flags & (dfModel | dfSkinNum | dfEffects | dfWeaponFrame))))
 	case svcNails:
 		fields.skip(6 * uint32(fields.readUint8()))
 	case svcModelList, svcSoundList:
@@ -283,14 +236,6 @@ func (protocol *protocolState) commandBodySize(command uint8, body []byte) (uint
 			isListEnd = fields.skipCString() <= 1
 		}
 		fields.skip(1)
-	case svcPacketEntities, svcDeltaPacketEntities:
-		if command == svcDeltaPacketEntities {
-			fields.skip(1)
-		}
-		for fields.peekUint16() != 0 {
-			protocol.skipEntityDelta(&fields)
-		}
-		fields.skip(2)
 	case svcMaxSpeed, svcEntGravity:
 		fields.skip(4)
 	case svcSetInfo:
@@ -306,51 +251,6 @@ func (protocol *protocolState) commandBodySize(command uint8, body []byte) (uint
 		return 0, false
 	}
 	return uint32(fields.position), !fields.isShort
-}
-
-// skipEntityDelta skips an entity word and its delta, FORMAT.md 8 rule 12.
-func (protocol *protocolState) skipEntityDelta(fields *byteCursor) {
-	entityBits := fields.readUint16() &^ 511
-	var more uint16
-	if entityBits&uMoreBits != 0 {
-		entityBits |= uint16(fields.readUint8())
-	}
-	if entityBits&uFTEEvenMore != 0 && protocol.fte != 0 {
-		more = uint16(fields.readUint8())
-		if more&uFTEYetMore != 0 {
-			more |= uint16(fields.readUint8()) << 8
-		}
-	}
-	if entityBits&uModel != 0 {
-		fields.skip(1)
-	} else if more&uFTEModelDbl != 0 {
-		fields.skip(2)
-	}
-	for _, bit := range [4]uint16{uFrame, uColorMap, uSkin, uEffects} {
-		if entityBits&bit != 0 {
-			fields.skip(1)
-		}
-	}
-	for axis := range 3 {
-		if entityBits&entityOriginBits[axis] != 0 {
-			fields.skip(protocol.coordSize())
-		}
-		if entityBits&entityAngleBits[axis] != 0 {
-			fields.skip(protocol.angleSize())
-		}
-	}
-	if more&uFTETrans != 0 && protocol.fte&ftePextTrans != 0 {
-		fields.skip(1)
-	}
-	if more&uFTEScale != 0 {
-		fields.skip(1)
-	}
-	if more&uFTEFatness != 0 {
-		fields.skip(1)
-	}
-	if more&uFTEColorMod != 0 && protocol.fte&ftePextColorMod != 0 {
-		fields.skip(3)
-	}
 }
 
 // frameLen includes the frame header; false if data does not start with a

@@ -75,23 +75,30 @@ func (streams *segmentStreams) isStreamDone(stream int) bool {
 	return decoder == nil || decoder.isDone()
 }
 
-func (streams *segmentStreams) hasEscape() bool {
-	return len(streams.blobs[streamRaw]) > 0
+func (streams *segmentStreams) hasEscapeOrTail() bool {
+	return len(streams.blobs[streamRaw]) > 0 || len(streams.blobs[streamTail]) > 0
 }
 
 // walkSegment is false if the transform cannot represent the segment;
 // else it returns the protocol state at the segment's end.
 func walkSegment(segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
-	streams := &segmentStreams{isEncoding: true, protocol: protocol}
-	walked := bytes.Clone(segment)
-	walker := newWalker(walked, streams)
-	walker.run(uint32(len(segment) - framedLen(segment)))
-	isWalked := walker.err == nil && bytes.Equal(walked, segment)
+	newSegmentWalker := func() *segmentWalker {
+		streams := &segmentStreams{isEncoding: true, protocol: protocol}
+		return newWalker(bytes.Clone(segment), streams)
+	}
+	walker := newSegmentWalker()
+	framed := framedLen(segment)
+	end := int(walker.run(uint32(len(segment) - framed)))
+	if end < framed {
+		walker = newSegmentWalker()
+		walker.run(uint32(len(segment) - end))
+	}
+	isWalked := walker.err == nil && bytes.Equal(walker.segment, segment)
 	if !isWalked {
 		return nil, protocol, false
 	}
-	collectBlobTokens(streams)
-	return streams, walker.protocol, true
+	collectBlobTokens(walker.streams)
+	return walker.streams, walker.protocol, true
 }
 
 func framedLen(segment []byte) int {

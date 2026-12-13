@@ -131,15 +131,21 @@ impl Walked {
         }
     }
 
-    pub(crate) fn has_escape(&self) -> bool {
-        !self.blobs[RAW].is_empty()
+    pub(crate) fn has_escape_or_tail(&self) -> bool {
+        !self.blobs[RAW].is_empty() || !self.blobs[TAIL].is_empty()
     }
 }
 
 /// `None`: the transform cannot represent the segment.
 pub(crate) fn walk(raw: &[u8], protocol: ProtocolState) -> Option<(Walked, ProtocolState)> {
-    let mut walker = SegmentWalker::new(SegmentIo::encoder(raw, Streams::encoder()), protocol);
-    walker.run(raw.len() - framed_len(raw));
+    let new_walker = || SegmentWalker::new(SegmentIo::encoder(raw, Streams::encoder()), protocol);
+    let mut walker = new_walker();
+    let framed = framed_len(raw);
+    let end = walker.run(raw.len() - framed);
+    if end < framed {
+        walker = new_walker();
+        walker.run(raw.len() - end);
+    }
     let (streams, end_protocol) = walker.finish()?;
     Some((Walked::new(streams, raw.len(), protocol), end_protocol))
 }
@@ -720,6 +726,25 @@ mod tests {
         let transform_header = parse_transform_header(&body, raw.len())?;
         let destination = decoded(&body, &transform_header, raw.len(), Some(&file_models))?;
         assert_eq!(destination, raw);
+        Ok(())
+    }
+
+    /// A walked command that runs past its payload: the frames before it are walked, the
+    /// rest of the segment is tail.
+    #[test]
+    fn frame_not_walked_starts_the_tail() -> anyhow::Result<()> {
+        const DEM_ALL: u8 = 6;
+        const SVC_PLAYER_INFO: u8 = 42;
+        let cut_player_info = [SVC_PLAYER_INFO, 0];
+        let payload_len = (cut_player_info.len() as u32).to_le_bytes();
+        let cut_frame = [&[0, DEM_ALL][..], &payload_len, &cut_player_info].concat();
+        let raw = [demo(), cut_frame.clone(), demo()].concat();
+        let (walked, _) = walk(&raw, ProtocolState::default()).context("the demo walks")?;
+        assert_eq!(walked.blobs[TAIL].len(), cut_frame.len() + demo().len());
+        let (body, file_models) = coded(&raw)?;
+        let transform_header = parse_transform_header(&body, raw.len())?;
+        let destination = decoded(&body, &transform_header, raw.len(), Some(&file_models))?;
+        assert!(destination == raw);
         Ok(())
     }
 

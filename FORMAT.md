@@ -506,6 +506,7 @@ for the first), updated after `command()` returns.
 | `SVC_UPDATE_STAT` (3) | `i = code_symbol(STAT_INDEX, stat_previous_index)`; `stat_previous_index = i`; `stats[target][i] = code_symbol_residual(STAT_VALUE, i, stats[target][i])` |
 | `SVC_SOUND` (6) | section 4.9 |
 | `SVC_TEMP_ENTITY` (23) | section 4.10 |
+| `SVC_FTE_SPAWN_STATIC_2` (21), `SVC_FTE_SPAWN_BASELINE_2` (66) | `w = code_blob_bytes(GENERIC + c, 2)`; `entity_delta(w)` (4.8) |
 | `SVC_SERVER_DATA` (11) | `start = p`; `copy_command_body(GENERIC + 11, SVC_SERVER_DATA)`; if no error: `protocol.observe_server_data(output[start..p])` |
 | any other | `copy_command_body(GENERIC + c, c)` |
 
@@ -1145,7 +1146,7 @@ its blob parser (rule 10) on its own.
    start like an MVD demo (`NotMvd`): empty input and a gzip stream (bytes `1f 8b`) are
    refused. Any other input is accepted when both hold: its first frame is a whole frame
    of type 1, 3, 4, 5 or 6 carrying more than its header; and that frame walks without an
-   escape (section 4), or 16 more whole frames of type 1 to 6 follow it (`frame_run`,
+   escape or a tail (section 4, rule 12), or 16 more whole frames of type 1 to 6 follow it (`frame_run`,
    rule 2). The check reads the first segment (rule 2) only. A damaged demo with an
    intact start is encoded.
    The unchecked entry point (the fuzz targets' `encode_any`) writes any bytes.
@@ -1281,8 +1282,10 @@ its blob parser (rule 10) on its own.
     * **Sizer** (`protocol.rs:ProtocolState::command_body_size`): `command_body_size(c, b)`
       is the number of body bytes (the command byte excluded) of command `c` whose body
       starts at `b[0]`, or `None` if `c` is unknown or the body does not fit in `b`. It
-      chooses between walking a command and escaping, and gives the length that
-      `copy_command_body` codes (section 4.2). Primitives: `skip(n)` (fails if fewer than
+      sizes the commands the walk has no layout for: it chooses between copying such a
+      command and escaping, and gives the length that `copy_command_body` codes (section
+      4.2). The commands with a layout (3, 6, 21, 23, 42, 47, 48, 66) are not sized.
+      Primitives: `skip(n)` (fails if fewer than
       `n` bytes are left), `u8`, `u16`, `u32` (little-endian; fail if short), `str` (to
       and including the next NUL; fails if there is none).
 
@@ -1290,8 +1293,6 @@ its blob parser (rule 10) on its own.
       |---|---|---|
       | 1, 27, 28, 34, 35 | `SVC_NOP`, `SVC_KILLED_MONSTER`, `SVC_FOUND_SECRET`, `SVC_SMALL_KICK`, `SVC_BIG_KICK` | empty |
       | 2, 9, 31 | `SVC_DISCONNECT`, `SVC_STUFF_TEXT`, `SVC_FINALE` | str |
-      | 3 | `SVC_UPDATE_STAT` | skip 2 |
-      | 6 | `SVC_SOUND` (6) | `ch = u16`; if `ch & SND_VOLUME` skip 1; if `ch & SND_ATTENUATION` skip 1; skip `1 + 3*coord` |
       | 8 | `SVC_PRINT` | skip 1; str |
       | 10 | `SVC_SET_ANGLE` | skip `1 + 3*angle` |
       | 11 | `SVC_SERVER_DATA` | loop { `v = u32`; if `v == 28` break; skip 4 }; skip 4; str; skip 4; str; skip 40 |
@@ -1299,9 +1300,7 @@ its blob parser (rule 10) on its own.
       | 14 | `SVC_UPDATE_FRAGS` | skip 3 |
       | 19 | `SVC_DAMAGE` | skip `2 + 3*coord` |
       | 20 | `SVC_SPAWN_STATIC` | skip `4 + 3*(coord + angle)` |
-      | 21, 66 | `SVC_FTE_SPAWN_STATIC_2`, `SVC_FTE_SPAWN_BASELINE_2` | `w = u16`; `delta(w)` |
       | 22 | `SVC_SPAWN_BASELINE` | skip `2 + 4 + 3*(coord + angle)` |
-      | 23 | `SVC_TEMP_ENTITY` (23) | `t = u8`; t in {`TE_LIGHTNING_1`, `TE_LIGHTNING_2`, `TE_LIGHTNING_3`}: skip `2 + 6*coord`; t in {0, 1, 3, 4, 7, 8, 10, 11, 13}: skip `3*coord`; t in {`TE_GUNSHOT`, `TE_BLOOD`}: skip `1 + 3*coord`; else `None` |
       | 24, 32, 44 | `SVC_SET_PAUSE`, `SVC_CD_TRACK`, `SVC_CHOKE_COUNT` | skip 1 |
       | 26 | `SVC_CENTER_PRINT` | str |
       | 29 | `SVC_SPAWN_STATIC_SOUND` | skip `3*coord + 3` |
@@ -1312,44 +1311,26 @@ its blob parser (rule 10) on its own.
       | 39, 53 | `SVC_MUZZLE_FLASH`, `SVC_UPDATE_PL` | skip 2 |
       | 40 | `SVC_UPDATE_USER_INFO` | skip 5; str |
       | 41 | `SVC_DOWNLOAD` | `n = u16` as i16; skip 1; if `n > 0` skip `n` |
-      | 42 | `SVC_PLAYER_INFO` | skip 1; `f = u16`; skip 1; for i in 0..3: if `f & (DF_ORIGIN << i)` skip coord; for i in 0..3: if `f & (DF_ANGLES << i)` skip 2; skip 1 for each of `DF_MODEL`, `DF_SKIN_NUM`, `DF_EFFECTS`, `DF_WEAPON_FRAME` that is set |
       | 43 | `SVC_NAILS` | `n = u8`; skip `6*n` |
       | 45, 46 | `SVC_MODEL_LIST`, `SVC_SOUND_LIST` | skip 1; loop { str; break if it was just the NUL }; skip 1 |
-      | 47 | `SVC_PACKET_ENTITIES` | loop { `w = u16`; if `w == 0` break; `delta(w)` } |
-      | 48 | `SVC_DELTA_PACKET_ENTITIES` | skip 1; then as 47 |
       | 49, 50 | `SVC_MAX_SPEED`, `SVC_ENT_GRAVITY` | skip 4 |
       | 51 | `SVC_SET_INFO` | skip 1; str; str |
       | 52 | `SVC_SERVER_INFO` | str; str |
       | 54 | `SVC_NAILS_2` | `n = u8`; skip `7*n` |
       | any other | | `None` |
 
-      `delta(w)` (`ProtocolState::skip_entity_delta`):
-
-      ```
-      bits = w & ~511; more = 0
-      if bits & U_MORE_BITS: bits |= u8
-      if bits & U_FTE_EVEN_MORE and fte != 0:
-          more = u8
-          if more & U_FTE_YET_MORE: more |= u8 << 8
-      if bits & U_MODEL: skip 1   elif more & U_FTE_MODEL_DBL: skip 2
-      for m in [U_FRAME, U_COLOR_MAP, U_SKIN, U_EFFECTS]: if bits & m: skip 1
-      for (o, a) in [(U_ORIGIN_1, U_ANGLE_1), (U_ORIGIN_2, U_ANGLE_2), (U_ORIGIN_3, U_ANGLE_3)]:
-          if bits & o: skip coord
-          if bits & a: skip angle
-      if more & U_FTE_TRANS and fte & FTE_PEXT_TRANS: skip 1
-      if more & U_FTE_SCALE: skip 1
-      if more & U_FTE_FATNESS: skip 1
-      if more & U_FTE_COLOR_MOD and fte & FTE_PEXT_COLOR_MOD: skip 3
-      ```
-
-    * **Escape** (section 4.5): when the next command byte is 0, unknown to the sizer, or
-      its body does not fit before the payload end. `n` is the length of the rest of the
-      payload; the end (255) follows.
+    * **Escape** (section 4.5): when the next command byte is 0, or has no layout and
+      is unknown to the sizer or its body does not fit before the payload end. `n` is the
+      length of the rest of the payload; the end (255) follows.
+    * **A frame that does not walk** (`segment.rs:walk`): a command with a layout is
+      walked as it is. If its frame then fails (a read past the segment, or a payload that
+      does not end where its length says), the segment is walked again from its start
+      with every byte from the start of that frame on in the `TAIL` blob stream.
     * **Entity gap** (section 4.8): `d = ((e - prev - 1) & 511) + 1` (1..512), coded
       directly if `d < 255`, else as 255 followed by the two bytes of `d`.
-    * **Temp entity** (section 4.10): a payload with a type the row of 23 does not size is
-      escaped, so the last branch of section 4.10 sees only types 0, 1, 3, 4, 7, 8, 10, 11
-      and 13.
+    * **Temp entity** (section 4.10): a command 23 with a type above 13, or without a
+      type byte, is escaped, so the last branch of section 4.10 sees only types 0, 1, 3,
+      4, 7, 8, 10, 11 and 13.
     * **Hidden payload** (section 4.11): 255 at the end of the payload; 0 (an escape of
       the rest, then 255) when fewer than 6 bytes remain or the block length is 0 or runs
       past the payload; 2 for a block of length 23 and type 1 whose three angles are on

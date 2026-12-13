@@ -239,6 +239,12 @@ static void walker_command(segment_walker *walker, uint8_t command) {
     case SVC_PLAYER_INFO:
         player_info(walker);
         break;
+    case SVC_FTE_SPAWN_STATIC_2:
+    case SVC_FTE_SPAWN_BASELINE_2: {
+        uint32_t word = code_blob_bytes(walker, STREAM_GENERIC + (uint32_t)command, 2);
+        entity_delta(walker, word);
+        break;
+    }
     case SVC_PACKET_ENTITIES:
     case SVC_DELTA_PACKET_ENTITIES:
         packet_entities(walker, command == SVC_DELTA_PACKET_ENTITIES);

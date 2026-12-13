@@ -9,11 +9,12 @@ use crate::protocol::{
     DEM_ALL, DEM_MULTIPLE, DEM_READ, DEM_SET, DEM_SINGLE, DEM_STATS, DF_ANGLES, DF_EFFECTS,
     DF_MODEL, DF_ORIGIN, DF_SKIN_NUM, DF_WEAPON_FRAME, ENTITY_ANGLE_BITS, ENTITY_ORIGIN_BITS,
     FTE_PEXT_COLOR_MOD, FTE_PEXT_TRANS, ProtocolState, SND_ATTENUATION, SND_VOLUME,
-    SVC_DELTA_PACKET_ENTITIES, SVC_PACKET_ENTITIES, SVC_PLAYER_INFO, SVC_SERVER_DATA, SVC_SOUND,
-    SVC_TEMP_ENTITY, SVC_UPDATE_STAT, TE_BLOOD, TE_GUNSHOT, TE_LIGHTNING_1, TE_LIGHTNING_2,
-    TE_LIGHTNING_3, U_COLOR_MAP, U_EFFECTS, U_FRAME, U_FTE_COLOR_MOD, U_FTE_ENTITY_DBL,
-    U_FTE_ENTITY_DBL_2, U_FTE_EVEN_MORE, U_FTE_FATNESS, U_FTE_MODEL_DBL, U_FTE_SCALE, U_FTE_TRANS,
-    U_FTE_YET_MORE, U_MODEL, U_MORE_BITS, U_SKIN,
+    SVC_DELTA_PACKET_ENTITIES, SVC_FTE_SPAWN_BASELINE_2, SVC_FTE_SPAWN_STATIC_2,
+    SVC_PACKET_ENTITIES, SVC_PLAYER_INFO, SVC_SERVER_DATA, SVC_SOUND, SVC_TEMP_ENTITY,
+    SVC_UPDATE_STAT, TE_BLOOD, TE_GUNSHOT, TE_LIGHTNING_1, TE_LIGHTNING_2, TE_LIGHTNING_3,
+    U_COLOR_MAP, U_EFFECTS, U_FRAME, U_FTE_COLOR_MOD, U_FTE_ENTITY_DBL, U_FTE_ENTITY_DBL_2,
+    U_FTE_EVEN_MORE, U_FTE_FATNESS, U_FTE_MODEL_DBL, U_FTE_SCALE, U_FTE_TRANS, U_FTE_YET_MORE,
+    U_MODEL, U_MORE_BITS, U_SKIN,
 };
 use crate::segment::Streams;
 use crate::streams::{
@@ -78,18 +79,23 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     }
 
     /// `tail`: the bytes after the last whole frame, all of the `TAIL` blob stream.
-    pub(crate) fn run(&mut self, tail: usize) {
+    pub(crate) fn run(&mut self, tail: usize) -> usize {
         let Some(stop) = self.io.segment().len().checked_sub(tail) else {
             self.io.has_error = true;
-            return;
+            return 0;
         };
         while !self.io.has_error && self.io.position < stop {
+            let start = self.io.position;
             self.frame();
+            if self.io.has_error {
+                return start;
+            }
         }
         if self.io.position != stop {
             self.io.has_error = true;
         }
         self.io.copy_blob(TAIL, tail);
+        stop
     }
 
     /// The streams and the protocol at the end of the segment; `None` after an error.
@@ -191,6 +197,10 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     fn command(&mut self, command: u8) {
         match command {
             SVC_PLAYER_INFO => self.player_info(),
+            SVC_FTE_SPAWN_STATIC_2 | SVC_FTE_SPAWN_BASELINE_2 => {
+                let word = self.io.code_blob_bytes(GENERIC + command as usize, 2);
+                self.entity_delta(word);
+            }
             SVC_PACKET_ENTITIES | SVC_DELTA_PACKET_ENTITIES => {
                 self.packet_entities(command == SVC_DELTA_PACKET_ENTITIES);
             }
@@ -614,6 +624,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
     #[inline(always)]
     fn write(&mut self, byte: u8) {
         if IS_ENCODE {
+            self.has_error |= self.position >= self.source.len();
             self.position += 1;
             return;
         }
@@ -811,6 +822,25 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
         let Some((&command, body)) = self.payload_rest().split_first() else {
             return 255;
         };
+        if matches!(
+            command,
+            SVC_SOUND
+                | SVC_FTE_SPAWN_STATIC_2
+                | SVC_FTE_SPAWN_BASELINE_2
+                | SVC_PLAYER_INFO
+                | SVC_PACKET_ENTITIES
+                | SVC_DELTA_PACKET_ENTITIES
+                | SVC_UPDATE_STAT
+        ) {
+            return command;
+        }
+        if command == SVC_TEMP_ENTITY {
+            return if body.first().is_some_and(|&kind| kind <= 13) {
+                command
+            } else {
+                0
+            };
+        }
         if command == 0 || protocol.command_body_size(command, body).is_none() {
             return 0;
         }

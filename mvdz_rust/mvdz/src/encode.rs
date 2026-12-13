@@ -256,7 +256,7 @@ fn starts_like_mvd(bytes: &[u8]) -> bool {
         return false;
     }
     if segment::walk(&bytes[..first_len], ProtocolState::default())
-        .is_some_and(|(walked, _)| !walked.has_escape())
+        .is_some_and(|(walked, _)| !walked.has_escape_or_tail())
     {
         return true;
     }

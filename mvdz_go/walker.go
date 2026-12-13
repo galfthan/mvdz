@@ -45,20 +45,25 @@ func newWalker(segment []byte, streams *segmentStreams) *segmentWalker {
 	}
 }
 
-// FORMAT.md 4.4
-func (walker *segmentWalker) run(tail uint32) {
+// FORMAT.md 4.4. run returns the offset of the frame that failed, else of the tail.
+func (walker *segmentWalker) run(tail uint32) uint32 {
 	if tail > uint32(len(walker.segment)) {
 		walker.fail()
-		return
+		return 0
 	}
 	stop := uint32(len(walker.segment)) - tail
 	for walker.err == nil && walker.position < stop {
+		start := walker.position
 		walker.frame()
+		if walker.err != nil {
+			return start
+		}
 	}
 	if walker.position != stop {
 		walker.fail()
 	}
 	walker.copyBlob(streamTail, tail)
+	return stop
 }
 
 func (walker *segmentWalker) frame() {
@@ -93,6 +98,10 @@ func (walker *segmentWalker) lengthPrefixed(frameType uint8, isHidden bool) {
 	walker.payloadEnd = offset + 4 + walker.peekUint32(0)
 	walker.position += 4
 	walker.payload(frameType, isHidden)
+	isSourcePayloadEnd := walker.position == walker.payloadEnd
+	if walker.streams.isEncoding && !isSourcePayloadEnd {
+		walker.fail()
+	}
 	if walker.err != nil {
 		return
 	}
@@ -160,6 +169,9 @@ func (walker *segmentWalker) command(command uint8) {
 	switch command {
 	case svcPlayerInfo:
 		walker.playerInfo()
+	case svcFTESpawnStatic2, svcFTESpawnBaseline2:
+		word := walker.codeBlobBytes(streamGeneric+int(command), 2)
+		walker.entityDelta(uint16(word))
 	case svcPacketEntities, svcDeltaPacketEntities:
 		walker.packetEntities(command == svcDeltaPacketEntities)
 	case svcUpdateStat:
@@ -652,10 +664,21 @@ func (walker *segmentWalker) sourceCommand() uint8 {
 	if len(rest) == 0 {
 		return 255
 	}
-	if _, isSized := walker.protocol.commandBodySize(rest[0], rest[1:]); !isSized {
+	command, body := rest[0], rest[1:]
+	switch command {
+	case svcSound, svcFTESpawnStatic2, svcFTESpawnBaseline2, svcPlayerInfo,
+		svcPacketEntities, svcDeltaPacketEntities, svcUpdateStat:
+		return command
+	case svcTempEntity:
+		if len(body) == 0 || body[0] > 13 {
+			return 0
+		}
+		return command
+	}
+	if _, isSized := walker.protocol.commandBodySize(command, body); !isSized {
 		return 0
 	}
-	return rest[0]
+	return command
 }
 
 // sourceHiddenCommand is 255 at the payload end, 0 (an escape) before a
