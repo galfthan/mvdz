@@ -27,11 +27,11 @@ Details in [BENCHMARKS.md](BENCHMARKS.md).
 
 | format       | size / raw | decode   |
 | ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.19       | 97 MB/s  |
-| mvdz, `-j 4` | 0.19       | 237 MB/s |
-| gzip -9      | 0.57       | 194 MB/s |
-| xz -9e       | 0.43       | 56 MB/s  |
-| zstd -19     | 0.51       | 508 MB/s |
+| mvdz, `-j 1` | 0.19       | 49 MB/s  |
+| mvdz, `-j 4` | 0.19       | 104 MB/s |
+| gzip -9      | 0.57       | 109 MB/s |
+| xz -9e       | 0.43       | 37 MB/s  |
+| zstd -19     | 0.51       | 149 MB/s |
 
 ## Implementations
 
