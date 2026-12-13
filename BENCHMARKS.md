@@ -1,6 +1,6 @@
 # Benchmarks
 
-mvdz (format version 3) against rc.4 (`master`, format version 1) and general-purpose
+mvdz against 1.0.0-rc.4 (commit 0bc8817) and general-purpose
 compressors, with the Rust tool; then the Rust, Go and C implementations side by side.
 
 - Ratio: compressed size / raw `.mvd` size.
@@ -21,7 +21,7 @@ compressors, with the Rust tool; then the Rust, Go and C implementations side by
 One process per file, files on tmpfs, the median of 5 rounds, the configurations
 interleaved within a round. The machine was idle otherwise (load 0.1 before the runs).
 
-rc.4 is `master` at 0bc8817, measured in the same session with the same feature set:
+rc.4 was measured in the same session with the same feature set:
 normal level, `-s 256K` segments, the compress self-check, and `--trusted` (CRC checks
 only, as this version).
 
