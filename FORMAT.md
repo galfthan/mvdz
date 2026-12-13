@@ -161,7 +161,7 @@ offset in the demo is the sum of the `raw_len` of all earlier segments,
 and its start time the sum of their `duration_ms`: a reader finds the
 segment of a demo time from the segment fields alone, without decoding.
 The running sum of `raw_len` never exceeds the header's `size`
-(`format.rs:Layout::add_segment`).
+(`decode.rs:Decoder::read_segment`).
 
 **Completeness.** The file is complete when the segments' `raw_len` sum to
 the header's `size`. A file that ends before that is incomplete; bytes
@@ -1140,7 +1140,7 @@ writes are in section 8.
 
 A reader refuses a file that breaks any rule of this document:
 
-* **Layout rules** (`decode.rs:Decoder`, `format.rs:Layout`): those of section 2, on the
+* **Layout rules** (`decode.rs:Decoder`): those of section 2, on the
   header, the models block and each segment's fields. Each is checked before the block it
   covers is decoded. A file that ends inside a field or a block, or before it is complete
   (2.3), is corrupt.
