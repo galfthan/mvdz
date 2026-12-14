@@ -283,7 +283,7 @@ struct SegmentPlan {
     is_walked: bool,
 }
 
-/// A pass 1 walk of one segment.
+/// A pass 1 walk of one segment, without the mantissas.
 struct SegmentWalk {
     start_protocol: ProtocolState,
     end_protocol: ProtocolState,
@@ -294,7 +294,7 @@ struct SegmentWalk {
 
 impl SegmentWalk {
     fn new(raw: &[u8], start_protocol: ProtocolState) -> Self {
-        let (walked, end_protocol, is_walked) = match segment::walk(raw, start_protocol) {
+        let (mut walked, end_protocol, is_walked) = match segment::walk(raw, start_protocol) {
             Some((walked, end_protocol)) => (walked, end_protocol, true),
             None => (
                 segment::walk_tail(raw, start_protocol),
@@ -302,6 +302,7 @@ impl SegmentWalk {
                 false,
             ),
         };
+        walked.drop_mantissas();
         Self {
             start_protocol,
             end_protocol,
@@ -312,7 +313,8 @@ impl SegmentWalk {
 
     /// `None`: the segment needs a tail under `start_protocol`, which may not be its own.
     fn without_tail(raw: &[u8], start_protocol: ProtocolState) -> Option<Self> {
-        let (walked, end_protocol) = segment::walk_without_tail(raw, start_protocol)?;
+        let (mut walked, end_protocol) = segment::walk_without_tail(raw, start_protocol)?;
+        walked.drop_mantissas();
         Some(Self {
             start_protocol,
             end_protocol,

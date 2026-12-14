@@ -100,7 +100,7 @@ The same three files:
 | | 2.0 MB | 14.2 MB | 199.5 MB |
 |---|---|---|---|
 | compress, `-j 1` | 9.3 | 14.1 | 31.9 |
-| compress, `-j 4` | 15.4 | 31.3 | 49.0 |
+| compress, `-j 4` | 15.0 | 27.8 | 42.7 |
 | decompress, `-j 1` | 4.6 | 5.6 | 8.7 |
 | decompress, `-j 4` | 7.2 | 10.8 | 14.8 |
 
@@ -113,8 +113,8 @@ segment for each thread, with 4 threads (seconds, MiB):
 
 | | | one each | four each | time | memory |
 |---|---|---|---|---|---|
-| Rust | compress, sample8 | 2.45, 17.1 | 2.10, 28.4 | -14 % | +66 % |
-| Rust | compress, 199.5 MB | 7.97, 34.6 | 6.35, 49.0 | -20 % | +42 % |
+| Rust | compress, sample8 | 2.45, 17.3 | 2.10, 25.7 | -14 % | +49 % |
+| Rust | compress, 199.5 MB | 7.97, 34.3 | 6.35, 42.7 | -20 % | +24 % |
 | Rust | decompress, sample8 | 0.71, 8.1 | 0.56, 11.5 | -21 % | +42 % |
 | Rust | decompress, 199.5 MB | 2.17, 11.3 | 1.56, 14.8 | -28 % | +31 % |
 | Go | compress, sample8 | 3.59, 37.4 | 3.07, 70.8 | -14 % | +89 % |
@@ -143,7 +143,7 @@ Memory on the 14.2 MB demo:
 | | rc.4 | **mvdz** | change |
 |---|---|---|---|
 | compress, `-j 1` | 94.1 | **14.1** | -85 % |
-| compress, `-j 4` | 103.8 | **31.3** | -70 % |
+| compress, `-j 4` | 103.8 | **27.8** | -73 % |
 | decompress, `-j 1` | 23.2 | **5.6** | -76 % |
 | decompress, `-j 4` | 24.6 | **10.8** | -56 % |
 
@@ -152,7 +152,7 @@ Memory on the 199.5 MB file:
 | | rc.4 | **mvdz** | change |
 |---|---|---|---|
 | compress, `-j 1` | 1,226.1 | **31.9** | -97 % |
-| compress, `-j 4` | 1,236.8 | **49.0** | -96 % |
+| compress, `-j 4` | 1,236.8 | **42.7** | -97 % |
 | decompress, `-j 1` | 237.3 | **8.7** | -96 % |
 | decompress, `-j 4` | 239.2 | **14.8** | -94 % |
 
@@ -186,7 +186,7 @@ Memory on the 14.2 MB demo:
 | | Rust | Go | C |
 |---|---|---|---|
 | compress, 1 thread | 14.1 | 29.0 | - |
-| compress, 4 threads | 31.3 | 70.7 | - |
+| compress, 4 threads | 27.8 | 70.7 | - |
 | decompress, 1 thread | 5.6 | 10.8 | 4.1 |
 | decompress, 4 threads | 10.8 | 20.6 | - |
 
@@ -195,7 +195,7 @@ Memory on the 199.5 MB file:
 | | Rust | Go | C |
 |---|---|---|---|
 | compress, 1 thread | 31.9 | 47.6 | - |
-| compress, 4 threads | 49.0 | 90.5 | - |
+| compress, 4 threads | 42.7 | 90.5 | - |
 | decompress, 1 thread | 8.7 | 13.0 | 7.2 |
 | decompress, 4 threads | 14.8 | 30.8 | - |
 

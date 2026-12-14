@@ -131,6 +131,13 @@ impl Walked {
         }
     }
 
+    /// The models are built from the symbols alone.
+    pub(crate) fn drop_mantissas(&mut self) {
+        for stream in &mut self.streams {
+            stream.mantissas = Vec::new();
+        }
+    }
+
     pub(crate) fn has_escape_or_tail(&self) -> bool {
         !self.blobs[RAW].is_empty() || !self.blobs[TAIL].is_empty()
     }
