@@ -519,8 +519,9 @@ impl<'a> RansDecoder<'a> {
     }
 }
 
-/// A stream body. `mantissas`: of each symbol of a numeric stream, empty for a structural
-/// one. `None` when the model has no code for one of the symbols under its context.
+/// A stream body. `mantissas`: of the symbols of a numeric stream that have mantissa bits,
+/// empty for a structural one. `None` when the model has no code for one of the symbols
+/// under its context.
 fn rans_encode(
     model: &FileModel,
     symbols: &[u8],
@@ -528,9 +529,12 @@ fn rans_encode(
     mantissas: &[u32],
 ) -> Option<Vec<u8>> {
     let mut encoder = RansEncoder::new();
-    for (index, (&symbol, &context)) in symbols.iter().zip(contexts).enumerate().rev() {
-        if let Some(&mantissa) = mantissas.get(index) {
-            let bit_count = u32::from(symbol).div_ceil(2).saturating_sub(1);
+    let mut mantissas = mantissas.iter().rev();
+    let has_mantissas = mantissas.len() > 0;
+    for (&symbol, &context) in symbols.iter().zip(contexts).rev() {
+        let bit_count = u32::from(symbol).div_ceil(2).saturating_sub(1);
+        if has_mantissas && bit_count > 0 {
+            let mantissa = *mantissas.next()?;
             if bit_count > 16 {
                 encoder.push_bits(mantissa >> 16, bit_count - 16);
             }
@@ -688,7 +692,7 @@ fn decode_raw_model(coded: &[u8], raw_len: usize, meta: &DecoderModel) -> Result
 }
 
 /// What one stream codes. `symbols`: the bytes of a structural stream, the bucket of each
-/// value of a numeric one; `mantissas`: the mantissa bits of the values.
+/// value of a numeric one; `mantissas`: the mantissa bits of the values that have any.
 #[derive(Debug)]
 pub(crate) struct StreamSymbols {
     pub(crate) symbols: Vec<u8>,
@@ -712,9 +716,11 @@ impl StreamWriter {
     }
     #[inline(always)]
     pub(crate) fn push_value(&mut self, context: u32, value: i32) {
-        let (symbol, _, mantissa) = bucket(value);
+        let (symbol, bit_count, mantissa) = bucket(value);
         self.push_symbol(context, symbol as u8);
-        self.mantissas.push(mantissa);
+        if bit_count > 0 {
+            self.mantissas.push(mantissa);
+        }
     }
     pub(crate) fn finish(self) -> StreamSymbols {
         StreamSymbols {

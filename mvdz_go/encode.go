@@ -61,7 +61,7 @@ type segmentPlan struct {
 
 // FORMAT.md 8 rules 1 to 4: a batch is walked in parallel from the end
 // protocol of the batch before; the few segments that start in another
-// protocol are walked again.
+// protocol, or have a frame that does not walk, are walked again.
 func (encoder Encoder) firstPass(input io.Reader) (Header, *fileModels, []segmentPlan, error) {
 	const maxSegmentCount = 1 << 16
 	segments := segmentReader{input: input}
@@ -100,11 +100,12 @@ func (encoder Encoder) firstPass(input io.Reader) (Header, *fileModels, []segmen
 		walks := make([]firstPassWalk, len(batch))
 		batchProtocol := protocol
 		inParallel(len(batch), func(index int) {
-			walks[index] = newFirstPassWalk(batch[index], batchProtocol)
+			streams, endProtocol, isWalked := walkWithoutTail(batch[index], batchProtocol)
+			walks[index] = firstPassWalk{streams, endProtocol, isWalked}
 		})
 		walked := make([]*segmentStreams, len(batch))
 		for index, segment := range batch {
-			if protocol != batchProtocol {
+			if protocol != batchProtocol || !walks[index].isWalked {
 				walks[index] = newFirstPassWalk(segment, protocol)
 			}
 			walked[index] = walks[index].streams

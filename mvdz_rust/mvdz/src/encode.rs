@@ -97,7 +97,8 @@ impl Encoder {
     }
 
     /// FORMAT.md 8 rule 3: a batch is walked in parallel from the end protocol of the batch
-    /// before; the few segments that start in another protocol are walked again.
+    /// before; the few segments that start in another protocol, or have a frame that does
+    /// not walk, are walked again.
     fn first_pass(&self, input: &mut impl Read) -> Result<FirstPass> {
         /// An encoder rule, not a reader rule.
         const MAX_SEGMENT_COUNT: usize = 1 << 16;
@@ -129,13 +130,15 @@ impl Encoder {
                 break;
             }
             let batch_protocol = protocol;
-            let mut walks = parallel_map(self.threads, &batch, |raw| {
-                SegmentWalk::new(raw, batch_protocol)
+            let speculative_walks = parallel_map(self.threads, &batch, |raw| {
+                SegmentWalk::without_tail(raw, batch_protocol)
             });
-            for (raw, walk) in batch.iter().zip(walks.iter_mut()) {
-                if walk.start_protocol != protocol {
-                    *walk = SegmentWalk::new(raw, protocol);
-                }
+            let mut walks = Vec::with_capacity(batch.len());
+            for (raw, speculative_walk) in batch.iter().zip(speculative_walks) {
+                let walk = match speculative_walk {
+                    Some(walk) if walk.start_protocol == protocol => walk,
+                    _ => SegmentWalk::new(raw, protocol),
+                };
                 protocol = walk.end_protocol;
                 let segment_crc32 = crc32fast::hash(raw);
                 crc32.combine(&crc32fast::Hasher::new_with_initial_len(
@@ -151,6 +154,7 @@ impl Encoder {
                     start_protocol: walk.start_protocol,
                     is_walked: walk.is_walked,
                 });
+                walks.push(walk);
             }
             if plans.len() > MAX_SEGMENT_COUNT {
                 return Err(Error::DemoTooLarge);
@@ -304,6 +308,17 @@ impl SegmentWalk {
             is_walked,
             walked,
         }
+    }
+
+    /// `None`: the segment needs a tail under `start_protocol`, which may not be its own.
+    fn without_tail(raw: &[u8], start_protocol: ProtocolState) -> Option<Self> {
+        let (walked, end_protocol) = segment::walk_without_tail(raw, start_protocol)?;
+        Some(Self {
+            start_protocol,
+            end_protocol,
+            is_walked: true,
+            walked,
+        })
     }
 }
 

@@ -138,14 +138,38 @@ impl Walked {
 
 /// `None`: the transform cannot represent the segment.
 pub(crate) fn walk(raw: &[u8], protocol: ProtocolState) -> Option<(Walked, ProtocolState)> {
-    let new_walker = || SegmentWalker::new(SegmentIo::encoder(raw, Streams::encoder()), protocol);
-    let mut walker = new_walker();
+    let mut walker = encode_walker(raw, protocol);
     let framed = framed_len(raw);
     let end = walker.run(raw.len() - framed);
     if end < framed {
-        walker = new_walker();
+        walker = encode_walker(raw, protocol);
         walker.run(raw.len() - end);
     }
+    finish_walk(walker, raw, protocol)
+}
+
+/// `None` also when a frame does not walk, as under a protocol that is not the segment's.
+pub(crate) fn walk_without_tail(
+    raw: &[u8],
+    protocol: ProtocolState,
+) -> Option<(Walked, ProtocolState)> {
+    let mut walker = encode_walker(raw, protocol);
+    let framed = framed_len(raw);
+    if walker.run(raw.len() - framed) < framed {
+        return None;
+    }
+    finish_walk(walker, raw, protocol)
+}
+
+fn encode_walker(raw: &[u8], protocol: ProtocolState) -> SegmentWalker<'_, true> {
+    SegmentWalker::new(SegmentIo::encoder(raw, Streams::encoder()), protocol)
+}
+
+fn finish_walk(
+    walker: SegmentWalker<'_, true>,
+    raw: &[u8],
+    protocol: ProtocolState,
+) -> Option<(Walked, ProtocolState)> {
     let (streams, end_protocol) = walker.finish()?;
     Some((Walked::new(streams, raw.len(), protocol), end_protocol))
 }
@@ -741,6 +765,8 @@ mod tests {
         let raw = [demo(), cut_frame.clone(), demo()].concat();
         let (walked, _) = walk(&raw, ProtocolState::default()).context("the demo walks")?;
         assert_eq!(walked.blobs[TAIL].len(), cut_frame.len() + demo().len());
+        assert!(walk_without_tail(&raw, ProtocolState::default()).is_none());
+        assert!(walk_without_tail(&demo(), ProtocolState::default()).is_some());
         let (body, file_models) = coded(&raw)?;
         let transform_header = parse_transform_header(&body, raw.len())?;
         let destination = decoded(&body, &transform_header, raw.len(), Some(&file_models))?;

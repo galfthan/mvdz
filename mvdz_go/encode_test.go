@@ -136,6 +136,12 @@ func TestFrameNotWalkedStartsTheTail(test *testing.T) {
 	if tailLen := len(streams.blobs[streamTail]); tailLen != len(cutFrame)+len(demo) {
 		test.Errorf("a tail of %d bytes, want %d", tailLen, len(cutFrame)+len(demo))
 	}
+	if _, _, isWalked := walkWithoutTail(segment, protocolState{}); isWalked {
+		test.Error("walked without a tail")
+	}
+	if _, _, isWalked := walkWithoutTail(demo, protocolState{}); !isWalked {
+		test.Error("the demo does not walk without a tail")
+	}
 	coded, err := encode(segment)
 	if err != nil {
 		test.Fatal(err)

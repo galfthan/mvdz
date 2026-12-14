@@ -82,17 +82,33 @@ func (streams *segmentStreams) hasEscapeOrTail() bool {
 // walkSegment is false if the transform cannot represent the segment;
 // else it returns the protocol state at the segment's end.
 func walkSegment(segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
-	newSegmentWalker := func() *segmentWalker {
-		streams := &segmentStreams{isEncoding: true, protocol: protocol}
-		return newWalker(bytes.Clone(segment), streams)
-	}
-	walker := newSegmentWalker()
+	walker := newEncodeWalker(segment, protocol)
 	framed := framedLen(segment)
 	end := int(walker.run(uint32(len(segment) - framed)))
 	if end < framed {
-		walker = newSegmentWalker()
+		walker = newEncodeWalker(segment, protocol)
 		walker.run(uint32(len(segment) - end))
 	}
+	return finishWalk(walker, segment, protocol)
+}
+
+// walkWithoutTail is false also when a frame does not walk, as under a
+// protocol that is not the segment's.
+func walkWithoutTail(segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
+	walker := newEncodeWalker(segment, protocol)
+	framed := framedLen(segment)
+	if int(walker.run(uint32(len(segment)-framed))) < framed {
+		return nil, protocol, false
+	}
+	return finishWalk(walker, segment, protocol)
+}
+
+func newEncodeWalker(segment []byte, protocol protocolState) *segmentWalker {
+	streams := &segmentStreams{isEncoding: true, protocol: protocol}
+	return newWalker(bytes.Clone(segment), streams)
+}
+
+func finishWalk(walker *segmentWalker, segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
 	isWalked := walker.err == nil && bytes.Equal(walker.segment, segment)
 	if !isWalked {
 		return nil, protocol, false
