@@ -45,23 +45,14 @@ typedef struct table_memory {
     uint64_t max;
 } table_memory;
 
-/* bit_reader reads mantissa bits, FORMAT.md 6.4: least significant bit
- * first, zeros past the end. */
-typedef struct bit_reader {
-    const uint8_t *data;
-    uint32_t len;
-    uint32_t position;
-} bit_reader;
-
 /* stream_decoder decodes one structural or numeric stream of a segment,
  * FORMAT.md 6.1, 6.4 and 6.5. */
 typedef struct stream_decoder {
     const decoder_model *model; /* NULL for a stream not in the table: no symbols, done */
-    const uint8_t *rans;
-    uint32_t rans_len;
+    const uint8_t *body;
+    uint32_t body_len;
     uint32_t word_position;
     uint32_t state;
-    bit_reader mantissas;
 } stream_decoder;
 
 static mvdz_error read_listed_models(byte_cursor *fields, const decoder_model *meta,
@@ -80,8 +71,7 @@ static mvdz_error decode_raw_model(uint8_t *raw, uint32_t raw_len, const uint8_t
                                    uint32_t coded_len, const decoder_model *meta);
 static uint32_t stream_alphabet_size(uint32_t stream);
 static uint32_t read_word(stream_decoder *decoder);
-static uint32_t read_bits(bit_reader *reader, uint32_t count);
-static bool bit_reader_is_done(const bit_reader *reader);
+static uint32_t read_bits(stream_decoder *decoder, uint32_t bit_count);
 
 /* FORMAT.md 2.2. models has FIRST_BLOB_STREAM entries, by stream id; they are freed
  * with free_models, after an error too. A file whose decoder tables take more than
@@ -122,19 +112,10 @@ static void free_models(decoder_model *models) {
 
 static mvdz_error new_stream_decoder(const decoder_model *model, const uint8_t *body,
                                      uint32_t body_len, stream_decoder *decoder) {
-    byte_cursor fields = {body, body_len, 0, false};
-    uint32_t rans_len = read_uint32(&fields);
-    const uint8_t *rans = read_bytes(&fields, rans_len);
-    if (fields.is_short) {
-        return corrupt("rans stream");
-    }
     decoder->model = model;
-    decoder->rans = rans;
-    decoder->rans_len = rans_len;
+    decoder->body = body;
+    decoder->body_len = body_len;
     decoder->word_position = 0;
-    decoder->mantissas.data = body + fields.position;
-    decoder->mantissas.len = body_len - (uint32_t)fields.position;
-    decoder->mantissas.position = 0;
     uint32_t high = read_word(decoder);
     decoder->state = high << 16 | read_word(decoder);
     if (decoder->state < RANS_LOWER_BOUND) {
@@ -195,7 +176,12 @@ static bool decode_value(stream_decoder *decoder, uint32_t context, int32_t *val
         *value = 0;
         return true;
     }
-    uint32_t magnitude = UINT32_C(1) << (bit_len - 1) | read_bits(&decoder->mantissas, bit_len - 1);
+    uint32_t bit_count = bit_len - 1;
+    uint32_t mantissa = read_bits(decoder, min_uint32(bit_count, 16));
+    if (bit_count > 16) {
+        mantissa |= read_bits(decoder, bit_count - 16) << 16;
+    }
+    uint32_t magnitude = UINT32_C(1) << bit_count | mantissa;
     bool is_negative = bucket % 2 == 0;
     *value = (int32_t)(is_negative ? 0 - magnitude : magnitude);
     return true;
@@ -205,8 +191,7 @@ static bool is_done(const stream_decoder *decoder) {
     if (decoder->model == NULL) {
         return true;
     }
-    return decoder->state == RANS_LOWER_BOUND && decoder->word_position == decoder->rans_len &&
-           bit_reader_is_done(&decoder->mantissas);
+    return decoder->state == RANS_LOWER_BOUND && decoder->word_position == decoder->body_len;
 }
 
 /* read_listed_models reads the entries after the meta model, each a raw model coded
@@ -447,30 +432,23 @@ static uint32_t stream_alphabet_size(uint32_t stream) {
 /* read_word gives 0 past the end. */
 static uint32_t read_word(stream_decoder *decoder) {
     uint32_t word = 0;
-    bool is_inside = decoder->word_position <= decoder->rans_len &&
-                     decoder->rans_len - decoder->word_position >= 2;
+    bool is_inside = decoder->word_position <= decoder->body_len &&
+                     decoder->body_len - decoder->word_position >= 2;
     if (is_inside) {
-        word = le_uint16(decoder->rans + decoder->word_position);
+        word = le_uint16(decoder->body + decoder->word_position);
     }
     decoder->word_position += 2;
     return word;
 }
 
-/* read_bits takes at most 31 bits: the bytes they span, then the bits in them. */
-static uint32_t read_bits(bit_reader *reader, uint32_t count) {
-    uint32_t first_byte = reader->position / 8;
-    uint32_t bit_offset = reader->position % 8;
-    uint64_t window = 0;
-    for (uint32_t index = 0; 8 * index < bit_offset + count; index++) {
-        if (first_byte + index < reader->len) {
-            window |= (uint64_t)reader->data[first_byte + index] << (8 * index);
-        }
+/* read_bits takes bit_count raw bits from the state, at most 16; 0 leaves the state
+ * as it is. */
+static uint32_t read_bits(stream_decoder *decoder, uint32_t bit_count) {
+    uint32_t value = decoder->state & ((UINT32_C(1) << bit_count) - 1);
+    uint32_t state = decoder->state >> bit_count;
+    if (state < RANS_LOWER_BOUND) {
+        state = state << 16 | read_word(decoder);
     }
-    reader->position += count;
-    return (uint32_t)(window >> bit_offset) & ((UINT32_C(1) << count) - 1);
-}
-
-/* FORMAT.md 6.5: the bits end within the last byte. */
-static bool bit_reader_is_done(const bit_reader *reader) {
-    return (reader->position + 7) / 8 == reader->len;
+    decoder->state = state;
+    return value;
 }

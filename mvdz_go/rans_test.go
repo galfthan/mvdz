@@ -7,23 +7,23 @@ import (
 	"testing"
 )
 
-// FORMAT.md 6.4: the widest buckets wrap, and 6.5: the mantissa bits end
-// within the last byte. The only symbol of a table needs no table.
+// FORMAT.md 6.4: the widest buckets wrap, and the mantissa bits come from
+// the state, the low 16 first. The only symbol of a table needs no table.
 func TestNumericValue(test *testing.T) {
 	cases := []struct {
 		bucket   uint8
-		mantissa []byte
+		body     []byte
 		expected int32
 	}{
-		{0, nil, 0},
-		{1, nil, 1},
-		{2, nil, -1},
-		{5, []byte{0b10}, 6},
-		{6, []byte{0b01}, -5},
-		{63, []byte{0xff, 0xff, 0xff, 0x7f}, -1},
-		{63, []byte{0, 0, 0, 0}, -1 << 31},
-		{64, []byte{0, 0, 0, 0}, -1 << 31},
-		{64, []byte{0xff, 0xff, 0xff, 0x7f}, 1},
+		{0, []byte{1, 0, 0, 0}, 0},
+		{1, []byte{1, 0, 0, 0}, 1},
+		{2, []byte{1, 0, 0, 0}, -1},
+		{5, []byte{4, 0, 0b10, 0}, 6},
+		{6, []byte{4, 0, 0b01, 0}, -5},
+		{63, []byte{0, 0x80, 0xff, 0xff, 0xff, 0x7f}, -1},
+		{63, []byte{0, 0x80, 0, 0, 0, 0}, -1 << 31},
+		{64, []byte{0, 0x80, 0, 0, 0, 0}, -1 << 31},
+		{64, []byte{0, 0x80, 0xff, 0xff, 0xff, 0x7f}, 1},
 	}
 	for _, valueCase := range cases {
 		test.Run(fmt.Sprintf("bucket %d to %d", valueCase.bucket, valueCase.expected), func(test *testing.T) {
@@ -34,8 +34,7 @@ func TestNumericValue(test *testing.T) {
 			if model.fallback != entrySingle|uint32(valueCase.bucket) {
 				test.Fatalf("entry %#x", model.fallback)
 			}
-			body := append([]byte{4, 0, 0, 0, 1, 0, 0, 0}, valueCase.mantissa...)
-			decoder, err := newStreamDecoder(&model, body)
+			decoder, err := newStreamDecoder(&model, valueCase.body)
 			if err != nil {
 				test.Fatal(err)
 			}
@@ -132,6 +131,10 @@ func TestStreamRoundTrip(test *testing.T) {
 		context := index % 2
 		numeric[index] = codedValue{uint16(context), int32(context * (index%3 - 1))}
 		structural[index] = codedValue{uint16(context), int32(index * 7 % 256)}
+	}
+	// mantissas of 16, 17 and 31 bits
+	for _, wide := range []int32{65_536, -131_071, 131_072, math.MaxInt32, math.MinInt32} {
+		numeric = append(numeric, codedValue{1, wide})
 	}
 	cases := []struct {
 		name         string

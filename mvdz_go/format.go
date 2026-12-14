@@ -20,7 +20,7 @@ type Header struct {
 
 const (
 	magic             = "MVDZ"
-	formatVersion     = 3
+	formatVersion     = 1
 	headerSize        = 60
 	segmentFieldsSize = 4 + 4 + 4
 

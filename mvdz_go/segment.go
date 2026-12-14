@@ -75,23 +75,46 @@ func (streams *segmentStreams) isStreamDone(stream int) bool {
 	return decoder == nil || decoder.isDone()
 }
 
-func (streams *segmentStreams) hasEscape() bool {
-	return len(streams.blobs[streamEscapeLength]) > 0
+func (streams *segmentStreams) hasEscapeOrTail() bool {
+	return len(streams.blobs[streamRaw]) > 0 || len(streams.blobs[streamTail]) > 0
 }
 
 // walkSegment is false if the transform cannot represent the segment;
 // else it returns the protocol state at the segment's end.
 func walkSegment(segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
+	walker := newEncodeWalker(segment, protocol)
+	framed := framedLen(segment)
+	end := int(walker.run(uint32(len(segment) - framed)))
+	if end < framed {
+		walker = newEncodeWalker(segment, protocol)
+		walker.run(uint32(len(segment) - end))
+	}
+	return finishWalk(walker, segment, protocol)
+}
+
+// walkWithoutTail is false also when a frame does not walk, as under a
+// protocol that is not the segment's.
+func walkWithoutTail(segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
+	walker := newEncodeWalker(segment, protocol)
+	framed := framedLen(segment)
+	if int(walker.run(uint32(len(segment)-framed))) < framed {
+		return nil, protocol, false
+	}
+	return finishWalk(walker, segment, protocol)
+}
+
+func newEncodeWalker(segment []byte, protocol protocolState) *segmentWalker {
 	streams := &segmentStreams{isEncoding: true, protocol: protocol}
-	walked := bytes.Clone(segment)
-	walker := newWalker(walked, streams)
-	walker.run(uint32(len(segment) - framedLen(segment)))
-	isWalked := walker.err == nil && bytes.Equal(walked, segment)
+	return newWalker(bytes.Clone(segment), streams)
+}
+
+func finishWalk(walker *segmentWalker, segment []byte, protocol protocolState) (*segmentStreams, protocolState, bool) {
+	isWalked := walker.err == nil && bytes.Equal(walker.segment, segment)
 	if !isWalked {
 		return nil, protocol, false
 	}
-	collectBlobTokens(streams)
-	return streams, walker.protocol, true
+	collectBlobTokens(walker.streams)
+	return walker.streams, walker.protocol, true
 }
 
 func framedLen(segment []byte) int {
@@ -224,8 +247,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if !isEncoded {
 			return nil, false
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(body)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(body))<<9)
 		bodies = append(bodies, body...)
 		entryCount++
 	}
@@ -233,8 +255,7 @@ func encodeTransform(streams *segmentStreams, rawLen uint32, models *fileModels)
 		if len(blob) == 0 {
 			continue
 		}
-		table = binary.LittleEndian.AppendUint32(table, uint32(stream))
-		table = binary.LittleEndian.AppendUint32(table, uint32(len(blob)))
+		table = binary.LittleEndian.AppendUint32(table, uint32(stream)|uint32(len(blob))<<9)
 		entryCount++
 	}
 
@@ -388,17 +409,15 @@ func parseTransformHeader(coded []byte, rawLen uint32) (*transformHeader, error)
 	bodyTotal := uint64(0)
 	for index := range header.entries {
 		entry := &header.entries[index]
-		entry.id = fields.readUint32()
+		packed := fields.readUint32()
+		entry.id = packed & 511
 		if fields.isShort {
 			return nil, corrupt("stream table")
 		}
 		if entry.id >= streamCount {
 			return nil, corrupt("stream id")
 		}
-		entry.len = fields.readUint32()
-		if fields.isShort {
-			return nil, corrupt("stream table")
-		}
+		entry.len = packed >> 9
 		if entry.id < nextID {
 			return nil, corrupt("stream order")
 		}
@@ -452,10 +471,6 @@ func decodeTransform(coded []byte, header *transformHeader, rawLen uint32, model
 	blobBytes, err := lzExpand(streams, int(header.blobTotal))
 	if err != nil {
 		return nil, err
-	}
-	areBlobTokensDone := streams.isStreamDone(streamLZLength) && streams.isStreamDone(streamLZDistance)
-	if !areBlobTokensDone {
-		return nil, corrupt("blob tokens")
 	}
 	for _, entry := range header.entries {
 		if entry.id >= firstBlobStream {

@@ -2,12 +2,14 @@ package mvdz
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -109,6 +111,44 @@ func TestEncodeSelfCheck(test *testing.T) {
 	_, err = encodeSegment(segment, plans[0], models, new(ransModels))
 	if !errors.Is(err, ErrInternal) {
 		test.Errorf("without the models: got %v, want %v", err, ErrInternal)
+	}
+}
+
+// A walked command that runs past its payload: the frames before it are
+// walked, the rest of the segment is tail.
+func TestFrameNotWalkedStartsTheTail(test *testing.T) {
+	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "commands.normal.mvdz"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	demo, err := decode(file)
+	if err != nil {
+		test.Fatal(err)
+	}
+	cutPlayerInfo := []byte{svcPlayerInfo, 0}
+	cutFrame := binary.LittleEndian.AppendUint32([]byte{0, demAll}, uint32(len(cutPlayerInfo)))
+	cutFrame = append(cutFrame, cutPlayerInfo...)
+	segment := slices.Concat(demo, cutFrame, demo)
+	streams, _, isWalked := walkSegment(segment, protocolState{})
+	if !isWalked {
+		test.Fatal("the demo does not walk")
+	}
+	if tailLen := len(streams.blobs[streamTail]); tailLen != len(cutFrame)+len(demo) {
+		test.Errorf("a tail of %d bytes, want %d", tailLen, len(cutFrame)+len(demo))
+	}
+	if _, _, isWalked := walkWithoutTail(segment, protocolState{}); isWalked {
+		test.Error("walked without a tail")
+	}
+	if _, _, isWalked := walkWithoutTail(demo, protocolState{}); !isWalked {
+		test.Error("the demo does not walk without a tail")
+	}
+	coded, err := encode(segment)
+	if err != nil {
+		test.Fatal(err)
+	}
+	decoded, err := decode(coded)
+	if err != nil || !bytes.Equal(decoded, segment) {
+		test.Errorf("round trip: %v", err)
 	}
 }
 

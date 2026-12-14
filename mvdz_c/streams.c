@@ -18,46 +18,38 @@ enum {
     STREAM_USERCMD = 14,
     STREAM_LZ_LITERAL = 15, /* literal bytes of the blob tokens */
 
-    /* Numeric streams: rANS values, decoded by the walk and the blob tokens.
-     * Origins and angles have one stream per axis: the id below plus the axis. */
+    /* Numeric streams: rANS values, decoded by the walk and the blob tokens. */
     STREAM_PLAYER_ORIGIN = 16,
-    STREAM_PLAYER_ANGLE = 19,
-    STREAM_ENTITY_ORIGIN = 22,
-    STREAM_SOUND_ORIGIN = 25,
-    STREAM_TEMP_ENTITY_ORIGIN = 26,
-    STREAM_PLAYER_FLOAT_ORIGIN = 27,
-    STREAM_ENTITY_FLOAT_ORIGIN = 30,
-    STREAM_USERCMD_ANGLE = 33,
-    STREAM_LZ_LENGTH = 34,   /* match lengths of the blob tokens, 0 for a literal */
-    STREAM_LZ_DISTANCE = 35, /* match distances of the blob tokens */
+    STREAM_PLAYER_ANGLE = 17,
+    STREAM_ENTITY_ORIGIN = 18,
+    STREAM_SOUND_ORIGIN = 19,
+    STREAM_TEMP_ENTITY_ORIGIN = 20,
+    STREAM_PLAYER_FLOAT_ORIGIN = 21,
+    STREAM_ENTITY_FLOAT_ORIGIN = 22,
+    STREAM_USERCMD_ANGLE = 23,
+    STREAM_LZ_LENGTH = 24,   /* match lengths of the blob tokens, 0 for a literal */
+    STREAM_LZ_DISTANCE = 25, /* match distances of the blob tokens */
 
     /* Blob streams: plain bytes from the blob tokens, consumed by the walker. */
-    STREAM_MASK = 36,
-    STREAM_ESCAPE_LENGTH = 37,
-    STREAM_HIDDEN_TAG = 38,
-    STREAM_HIDDEN_LENGTH = 39,
-    STREAM_HIDDEN_TYPE = 40,
-    STREAM_PLAYER_NUMBER = 41,
-    STREAM_PLAYER_MODEL = 42,
-    STREAM_PLAYER_SKIN = 43,
-    STREAM_PLAYER_EFFECTS = 44,
-    STREAM_ENTITY_HEADER = 45,
-    STREAM_ENTITY_GAP = 46,
-    STREAM_ENTITY_MODEL = 47,
-    STREAM_ENTITY_FRAME = 48,
-    STREAM_ENTITY_MISC = 49,
-    STREAM_SOUND_MISC = 50,
-    STREAM_TEMP_ENTITY_MISC = 51,
-    STREAM_RAW = 52,
-    STREAM_TAIL = 53,
-    STREAM_SET = 54,
-    STREAM_NAILS = 55,
-    STREAM_HIDDEN_MISC = 56,
-    STREAM_SOUND_FLOAT = 57,
-    STREAM_TEMP_ENTITY_FLOAT = 58,
-    STREAM_GENERIC = 59, /* the id is 59 plus the command byte */
+    STREAM_MASK = 26,
+    STREAM_PLAYER_NUMBER = 27,
+    STREAM_PLAYER_MISC = 28,
+    STREAM_ENTITY_HEADER = 29,
+    STREAM_ENTITY_GAP = 30,
+    STREAM_ENTITY_MODEL = 31,
+    STREAM_ENTITY_FRAME = 32,
+    STREAM_ENTITY_MISC = 33,
+    STREAM_SOUND_MISC = 34,
+    STREAM_TEMP_ENTITY_MISC = 35,
+    STREAM_RAW = 36,
+    STREAM_TAIL = 37,
+    STREAM_SET = 38,
+    STREAM_HIDDEN_MISC = 39,
+    STREAM_SOUND_FLOAT = 40,
+    STREAM_TEMP_ENTITY_FLOAT = 41,
+    STREAM_GENERIC = 42, /* the id is 42 plus the command byte */
 
     FIRST_NUMERIC_STREAM = 16,
-    FIRST_BLOB_STREAM = 36,
-    STREAM_COUNT = 315
+    FIRST_BLOB_STREAM = 26,
+    STREAM_COUNT = 298
 };

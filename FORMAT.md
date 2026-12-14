@@ -1,4 +1,4 @@
-# MVDZ file format, version 3
+# MVDZ file format, version 1
 
 An MVDZ file holds one QuakeWorld MVD demo, losslessly. The demo is cut
 into segments; each segment is walked frame by frame and command by
@@ -28,7 +28,7 @@ kind of error (section 7), in its own words.
   demo's size. They detect damage (bit rot, truncation, a bad
   copy), not a deliberately forged file (section 10).
 
-**Version.** The header's version field is 3. A reader refuses any other
+**Version.** The header's version field is 1. A reader refuses any other
 value.
 
 ---------------------------------------------------------------------------
@@ -103,14 +103,14 @@ describes the `.mvdz` file.
 | Offset | Bytes | Field | Content |
 |---|---|---|---|
 | 0 | 4 | magic | `MVDZ` |
-| 4 | 4 | version | 3 |
+| 4 | 4 | version | 1 |
 | 8 | 8 | size | length of the original demo in bytes |
 | 16 | 8 | duration_ms | demo time in milliseconds: the sum of the segments' `duration_ms` (2.3) |
 | 24 | 4 | crc32 | CRC-32 of the original demo |
 | 28 | 32 | sha256 | SHA-256 of the original demo |
 
 * Input whose first 4 bytes are not `MVDZ` (or that is shorter than 4
-  bytes) is not an MVDZ file. If bytes 4-7 are present and are not 3, the
+  bytes) is not an MVDZ file. If bytes 4-7 are present and are not 1, the
   version is unsupported. Otherwise a header shorter than 60 bytes is
   truncated: the file is corrupt (section 7).
 * Demo time stands still while the server is paused: `duration_ms` is not
@@ -129,8 +129,7 @@ body := meta | n u32 | n x { id u32 | raw_len u32 | len u32 | stream[len] }
   stored as it is. Every other model of the block is coded with it.
 * `n >= 1`. Each `id` is a structural or numeric stream id (3.2), the ids
   strictly increasing.
-* `stream` is a structural stream body (section 6.1; `extra` must be
-  empty). Under the meta model it decodes to exactly `raw_len` bytes, each
+* `stream` is a structural stream body (section 6.1). Under the meta model it decodes to exactly `raw_len` bytes, each
   under the context "the byte before it" (0 for the first), and must then
   be complete (section 6.5). The bytes are the raw model (section 6.2) of
   stream `id`, with the alphabet of its kind: 256 for a structural stream,
@@ -195,20 +194,19 @@ beyond the rules above.
 
 ```
 coded := fte u32 | mvd1 u32 | n u32
-         | n x { id u32 | len u32 }
+         | n x { entry u32 }
          | stream bodies, in id order
 ```
 
 * `fte`, `mvd1`: the protocol extension state at the segment start (4.1).
-* `n`: `n = 0` is a stored segment (below). Per entry:
+* `n`: `n = 0` is a stored segment (below). Each entry has `id = entry & 511` and `len = entry >> 9`.
   * `id`: a structural, numeric or blob stream id (3.2), the ids strictly
-    increasing: so `n` is at most 315;
+    increasing: so `n` is at most 298;
   * `len`: for a structural or numeric stream the length of its body;
     for a blob stream the number of its bytes. A blob stream has no body.
 * The stream bodies fill `coded` exactly to its end.
 * **Stream bodies**: one per structural or numeric entry, coded with the
-  model of its id from the models block (2.2): `rans_len u32 | rans | extra`
-  (section 6.1).
+  model of its id from the models block (2.2), section 6.1.
 * **Blob bytes**: the blob streams' `len` fields sum to `blob_total`, at most
   `2 * raw_len`. The blob tokens (section 6.6) give that many bytes; the
   blob streams take them in id order, `len` bytes each.
@@ -228,14 +226,14 @@ Three kinds of stream, one id range each:
 * **Structural** streams (ids 0-15) are decoded one symbol at a time, each
   symbol under a context, with rANS (section 6.4): ids 0-14 by the walker
   (section 4), id 15 by the blob tokens (section 6.6).
-* **Numeric** streams (ids 16-35) hold `i32` values, each under a feature
-  vector, with rANS (section 6.4): ids 16-33 are the residuals of the
-  numeric fields the walker codes (section 5), ids 34 and 35 belong to the
+* **Numeric** streams (ids 16-25) hold `i32` values, each under a feature
+  vector, with rANS (section 6.4): ids 16-23 are the residuals of the
+  numeric fields the walker codes (section 5), ids 24 and 25 belong to the
   blob tokens.
-* **Blob** streams (ids 36-314) are byte arrays the walker consumes in
+* **Blob** streams (ids 26-302) are byte arrays the walker consumes in
   order. They have no body: their bytes come from the blob tokens.
 
-An id of 315 or above is an error.
+An id of 298 or above is an error.
 
 | id | name | kind | content |
 |---|---|---|---|
@@ -253,42 +251,35 @@ An id of 315 or above is an error.
 | 11 | `SOUND_CHANNEL` | structural | sound channel word (2 symbols) |
 | 12 | `SOUND_NUMBER` | structural | sound number |
 | 13 | `TEMP_ENTITY_TYPE` | structural | temp-entity type |
-| 14 | `USERCMD` | structural | usercmd blocks: every field but the angles on the grid (4.11) |
+| 14 | `USERCMD` | structural | usercmd blocks: every field but the angles (4.11) |
 | 15 | `LZ_LITERAL` | structural | literal bytes of the blob tokens (6.6) |
-| 16, 17, 18 | `PLAYER_ORIGIN` + axis | numeric | player origin, 16-bit coordinates |
-| 19, 20, 21 | `PLAYER_ANGLE` + axis | numeric | player angles (16-bit) |
-| 22, 23, 24 | `ENTITY_ORIGIN` + axis | numeric | entity origin, 16-bit coordinates |
-| 25 | `SOUND_ORIGIN` | numeric | sound origins (16-bit coordinates) |
-| 26 | `TEMP_ENTITY_ORIGIN` | numeric | temp-entity origins (16-bit coordinates) |
-| 27, 28, 29 | `PLAYER_FLOAT_ORIGIN` + axis | numeric | player origin, 32-bit float coordinates (bit patterns) |
-| 30, 31, 32 | `ENTITY_FLOAT_ORIGIN` + axis | numeric | entity origin, 32-bit float coordinates |
-| 33 | `USERCMD_ANGLE` | numeric | usercmd angles on the 360/65536 grid (5.6) |
-| 34 | `LZ_LENGTH` | numeric | match lengths of the blob tokens, 0 for a literal (6.6) |
-| 35 | `LZ_DISTANCE` | numeric | match distances of the blob tokens (6.6) |
-| 36 | `MASK` | blob | dem_multiple mask (4 bytes) |
-| 37 | `ESCAPE_LENGTH` | blob | escape length (4 bytes) |
-| 38 | `HIDDEN_TAG` | blob | hidden-block tag (0 escape, 1 block, 2 end) |
-| 39 | `HIDDEN_LENGTH` | blob | hidden-block length (4 bytes) |
-| 40 | `HIDDEN_TYPE` | blob | hidden-block type (2 bytes) |
-| 41 | `PLAYER_NUMBER` | blob | playerinfo player number |
-| 42 | `PLAYER_MODEL` | blob | playerinfo model |
-| 43 | `PLAYER_SKIN` | blob | playerinfo skin |
-| 44 | `PLAYER_EFFECTS` | blob | playerinfo effects |
-| 45 | `ENTITY_HEADER` | blob | delta packet-entities "from" byte |
-| 46 | `ENTITY_GAP` | blob | gap to the next entity number (1 to 512): a byte, 255 then u16le past 254; 0 ends the packet (4.8) |
-| 47 | `ENTITY_MODEL` | blob | modelindex (1 or 2 bytes) |
-| 48 | `ENTITY_FRAME` | blob | frame |
-| 49 | `ENTITY_MISC` | blob | colormap, skin, effects, FTE trans/scale/fatness/colormod |
-| 50 | `SOUND_MISC` | blob | sound volume, attenuation |
-| 51 | `TEMP_ENTITY_MISC` | blob | temp-entity entity (2 bytes) or count (1 byte) |
-| 52 | `RAW` | blob | escaped payload bytes |
-| 53 | `TAIL` | blob | unframed bytes at the end of the segment |
-| 54 | `SET` | blob | dem_set bodies (8 bytes each) |
-| 55 | `NAILS` | blob | bodies of svc 43 and 54 |
-| 56 | `HIDDEN_MISC` | blob | hidden-block bodies other than usercmd blocks (4.11) |
-| 57 | `SOUND_FLOAT` | blob | sound origins with float coordinates (12 bytes) |
-| 58 | `TEMP_ENTITY_FLOAT` | blob | temp-entity origins with float coordinates |
-| 59 + c | `GENERIC` + c | blob | body of every other svc command c (including 11, serverdata) |
+| 16 | `PLAYER_ORIGIN` | numeric | player origin, 16-bit coordinates |
+| 17 | `PLAYER_ANGLE` | numeric | player angles (16-bit) |
+| 18 | `ENTITY_ORIGIN` | numeric | entity origin, 16-bit coordinates |
+| 19 | `SOUND_ORIGIN` | numeric | sound origins (16-bit coordinates) |
+| 20 | `TEMP_ENTITY_ORIGIN` | numeric | temp-entity origins (16-bit coordinates) |
+| 21 | `PLAYER_FLOAT_ORIGIN` | numeric | player origin, 32-bit float coordinates (bit patterns) |
+| 22 | `ENTITY_FLOAT_ORIGIN` | numeric | entity origin, 32-bit float coordinates |
+| 23 | `USERCMD_ANGLE` | numeric | usercmd angles on the 360/65536 grid (5.6) |
+| 24 | `LZ_LENGTH` | numeric | match lengths of the blob tokens, 0 for a literal (6.6) |
+| 25 | `LZ_DISTANCE` | numeric | match distances of the blob tokens (6.6) |
+| 26 | `MASK` | blob | dem_multiple mask (4 bytes) |
+| 27 | `PLAYER_NUMBER` | blob | playerinfo player number |
+| 28 | `PLAYER_MISC` | blob | playerinfo model, skin, effects |
+| 29 | `ENTITY_HEADER` | blob | delta packet-entities "from" byte |
+| 30 | `ENTITY_GAP` | blob | gap to the next entity number (1 to 512): a byte, 255 then u16le past 254; 0 ends the packet (4.8) |
+| 31 | `ENTITY_MODEL` | blob | modelindex (1 or 2 bytes) |
+| 32 | `ENTITY_FRAME` | blob | frame |
+| 33 | `ENTITY_MISC` | blob | colormap, skin, effects, FTE trans/scale/fatness/colormod |
+| 34 | `SOUND_MISC` | blob | sound volume, attenuation |
+| 35 | `TEMP_ENTITY_MISC` | blob | temp-entity entity (2 bytes) or count (1 byte) |
+| 36 | `RAW` | blob | escaped payload bytes |
+| 37 | `TAIL` | blob | unframed bytes at the end of the segment |
+| 38 | `SET` | blob | dem_set bodies (8 bytes each) |
+| 39 | `HIDDEN_MISC` | blob | hidden blocks other than usercmd blocks on the grid (4.11) |
+| 40 | `SOUND_FLOAT` | blob | sound origins with float coordinates (12 bytes) |
+| 41 | `TEMP_ENTITY_FLOAT` | blob | temp-entity origins with float coordinates |
+| 42 + c | `GENERIC` + c | blob | body of every other svc command c (including 11, serverdata) |
 
 ### 3.3 Decoding a segment (`decode.rs:decode_segment`, `segment.rs:decode_transform`)
 
@@ -298,11 +289,10 @@ An id of 315 or above is an error.
 3. Construct a rANS decoder for every structural and numeric stream in the
    table, with its model from the models block.
 4. Expand the blob tokens (section 6.6) to `blob_total` bytes and split
-   them among the blob streams in id order. Afterwards streams 34 and
-   35 must be complete.
+   them among the blob streams in id order.
 5. **Walk** (sections 4 and 5), producing every byte of the segment.
-   Afterwards every structural and numeric stream (stream 15 included)
-   must be complete (section 6.5), and every blob stream must be consumed
+   Afterwards every structural and numeric stream (streams 15, 24 and 25
+   included) must be complete (section 6.5), and every blob stream must be consumed
    exactly.
 6. Check `crc32(output) == crc32` of the segment fields.
 
@@ -331,7 +321,7 @@ Three kinds of stream feed the walker (stream ids: section 3):
   with a 16-bit context (section 6);
 * *blob* streams: plain bytes, read in order from the stream's slice of the
   segment's blob bytes (section 6.6);
-* *numeric* streams (ids 16-33): rANS-coded residuals, read by the rules of
+* *numeric* streams (ids 16-23): rANS-coded residuals, read by the rules of
   section 5.
 
 Walker primitives (decode direction; `p` = output cursor):
@@ -400,7 +390,7 @@ knows the size of no command: the encoder sizes them (section 8, rule 12).
 ```
 copy_command_body(s, c):
     n = 0
-    for k in 0..3: n |= symbol(COMMAND, 0xC000 | (k << 8) | c) << (8*k)   // not written
+    for k in 0..3: n |= symbol(COMMAND, (k << 8) | c) << (8*k)   // not written
     copy_blob(s, n)
 ```
 
@@ -430,10 +420,10 @@ Fresh for every segment; zero unless noted:
 | `stat_previous_index` | u8 | 255 | reset to 255 at each payload start |
 | `last_header` | u8 | 0 | per segment |
 | `previous_temp_entity` | u8 | 0 | per segment |
-| `players[256]` | {flags u16, frame u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32); float_origins[3] FloatTrack} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
+| `players[256]` | {flags u16, frame u8, frame_age u8, weapon_frame u8; origins[3], angles[3] AxisTrack; frame_times (u32, u32)} | 0 | per player number; the tracks per sections 5.2 to 5.4 |
 | `usercmd_previous_players[2]` | u8 | 0 | per segment |
-| `usercmds[256]` | {drop, msec, grid, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
-| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack; float_origins[3] FloatTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
+| `usercmds[256]` | {drop, msec, buttons, impulse u8; moves[3] u16; angles[3] AxisTrack} | 0 | per usercmd player number; the tracks per section 5.6 |
+| `entities[2048]` | {angles[3] u8, angle_residuals[3] u8, frame u8, model u8, bits u8; origins[3] AxisTrack} | 0 | per entity number; the tracks per sections 5.2 and 5.5 |
 | `stats[32][256]` | u8 | 0 | per (target, stat index) |
 | `temp_entity_last[3]` | u16 | 0 | the latest temp-entity point, section 5.6 |
 | `protocol` | ProtocolState | the transform header's | section 4.1 |
@@ -453,7 +443,7 @@ copy_blob(TAIL, tail)
 
 ```
 tb = code_symbol(TIME, last_type | (last_time_byte << 8));          last_time_byte = tb; time += tb
-ty = code_symbol(TYPE, last_type | (min(tb, 32) << 8));             last_type = ty; target = ty >> 3
+ty = code_symbol(TYPE, last_type | (tb << 8));             last_type = ty; target = ty >> 3
 switch ty & 7:
   DEM_SET:                          copy_blob(SET, 8)
   DEM_MULTIPLE:                     mask = code_blob_bytes(MASK, 4)
@@ -468,7 +458,7 @@ Frame types (`ty & 7`): `DEM_READ` 1, `DEM_SET` 2, `DEM_MULTIPLE` 3,
 before it is updated; TIME's uses the previous frame's time byte.
 
 `length_prefixed(ty, hidden)`: `offset = p`; `p += 4`; error (stop) if
-`p > raw_len`; then `hidden ? hidden_payload() : payload(ty)`; then write
+`p > raw_len`; then `payload(ty, hidden)` (4.5); then write
 `n = p - offset - 4` as u32le at `output[offset..offset+4]`.
 
 ### 4.5 Payload command loop (`SegmentWalker::payload`)
@@ -476,68 +466,29 @@ before it is updated; TIME's uses the previous frame's time byte.
 ```
 previous_command = 0
 stat_previous_index = 255
-ti = ty & 7
-first_class = command_class(first_command_by_type[ti])   // the previous payload's
+ti = hidden ? 7 : ty & 7           // no frame has type 7
+first = first_command_by_type[ti]
 first_command_by_type[ti] = 255
 for index = 0, 1, 2, ...:
     if error: return
     if index == 1: first_command_by_type[ti] = previous_command
-    class = command_class(previous_command)
-    if class == 15:
-        ctx = 0x8000 | previous_command | (ti << 8) | (min(index, 7) << 11)
-    else:
-        ctx = class | (min(index, 15) << 4) | (first_class << 8) | (ti << 12)
+    ctx = (previous_command & 31) | (min(index, 15) << 5) | ((first & 15) << 9) | (ti << 13)
     c = symbol(COMMAND, ctx)
     if c == 255: return                // end of payload
     if c == 0:   escape()              // raw bytes; the loop goes on
+    elif hidden: hidden_block(c)       // 4.11
     else:        write c at output[p]; p += 1; command(c)
     previous_command = c
 ```
 
-The COMMAND symbol 255 and 0 are not written. An escape counts as a command,
+The COMMAND symbol 255 and 0 are not written, nor is any symbol of a hidden payload. An escape counts as a command,
 0. After a payload with at least one command `first_command_by_type[ti]` holds
-its first command; after an empty one (an immediate 255) it holds 255. `command_class(255)` is 15;
-initially `first_command_by_type` is 0, class 0.
+its first command; after an empty one (an immediate 255) it holds 255.
 
-The COMMAND context is split by bit 15:
+Payload contexts have nonzero `ti` in bits 13-15. Length contexts have zeros there.
+`escape()` is `copy_command_body(RAW, 0)` (4.2), including in hidden payloads.
 
-* class 0-14: bits 0-3 class, bits 4-7 `min(index, 15)`, bits 8-11
-  `first_class`, bits 12-14 `ti`, bit 15 = 0.
-* class 15: bits 0-7 `previous_command`, bits 8-10 `ti`, bits 11-13
-  `min(index, 7)`, bit 14 = 0, bit 15 = 1.
-* a length byte of `copy_command_body` (section 4.2): bits 0-7 the command,
-  bits 8-9 the byte's index, bits 14 and 15 = 1.
-
-`command_class(c)` (`walker.rs:command_class`):
-
-| c | class |
-|---|---|
-| 0 (`SVC_BAD`) | 0 |
-| 42 `SVC_PLAYER_INFO` | 1 |
-| 48 `SVC_DELTA_PACKET_ENTITIES` | 2 |
-| 47 `SVC_PACKET_ENTITIES` | 3 |
-| 6 `SVC_SOUND` | 4 |
-| 23 `SVC_TEMP_ENTITY` | 5 |
-| 3 `SVC_UPDATE_STAT` | 6 |
-| 38 `SVC_UPDATE_STAT_LONG` | 7 |
-| 8 `SVC_PRINT` | 8 |
-| 51 `SVC_SET_INFO` | 9 |
-| 14 `SVC_UPDATE_FRAGS` | 10 |
-| 36 `SVC_UPDATE_PING` | 11 |
-| 9 `SVC_STUFF_TEXT` | 12 |
-| 43 `SVC_NAILS`, 54 `SVC_NAILS_2` | 13 |
-| 19 `SVC_DAMAGE` | 14 |
-| any other | 15 |
-
-`escape()` (`SegmentWalker::escape`):
-
-```
-n = 0
-for k in 0..4: n |= blob_byte(ESCAPE_LENGTH) << (8*k)      // u32, low byte first; not written
-copy_blob(RAW, n)
-```
-
-A payload ends at COMMAND 255 only (a hidden payload at tag 2, 4.11): a decoder
+A payload ends at COMMAND 255 only: a decoder
 reads on after an escape. The reference encoder escapes to the end of the
 payload, since it cannot size what it does not walk, and then codes the end.
 An encoder that can size such a command may escape it alone; the commands
@@ -550,13 +501,13 @@ for the first), updated after `command()` returns.
 
 | c | handling |
 |---|---|
-| `SVC_PLAYER_INFO` | section 4.7 |
-| `SVC_PACKET_ENTITIES`, `SVC_DELTA_PACKET_ENTITIES` | section 4.8 |
-| `SVC_UPDATE_STAT` | `i = code_symbol(STAT_INDEX, stat_previous_index)`; `stat_previous_index = i`; `stats[target][i] = code_symbol_residual(STAT_VALUE, i, stats[target][i])` |
-| `SVC_SOUND` | section 4.9 |
-| `SVC_TEMP_ENTITY` | section 4.10 |
-| `SVC_NAILS`, `SVC_NAILS_2` | `copy_command_body(NAILS, c)` |
-| `SVC_SERVER_DATA` | `start = p`; `copy_command_body(GENERIC + 11, SVC_SERVER_DATA)`; if no error: `protocol.observe_server_data(output[start..p])` |
+| `SVC_PLAYER_INFO` (42) | section 4.7 |
+| `SVC_PACKET_ENTITIES` (47), `SVC_DELTA_PACKET_ENTITIES` (48) | section 4.8 |
+| `SVC_UPDATE_STAT` (3) | `i = code_symbol(STAT_INDEX, stat_previous_index)`; `stat_previous_index = i`; `stats[target][i] = code_symbol_residual(STAT_VALUE, i, stats[target][i])` |
+| `SVC_SOUND` (6) | section 4.9 |
+| `SVC_TEMP_ENTITY` (23) | section 4.10 |
+| `SVC_FTE_SPAWN_STATIC_2` (21), `SVC_FTE_SPAWN_BASELINE_2` (66) | `w = code_blob_bytes(GENERIC + c, 2)`; `entity_delta(w)` (4.8) |
+| `SVC_SERVER_DATA` (11) | `start = p`; `copy_command_body(GENERIC + 11, SVC_SERVER_DATA)`; if no error: `protocol.observe_server_data(output[start..p])` |
 | any other | `copy_command_body(GENERIC + c, c)` |
 
 ### 4.7 playerinfo (`SegmentWalker::player_info`, `SegmentIo::player_info_flags`)
@@ -565,16 +516,18 @@ for the first), updated after `command()` returns.
 number = code_blob_byte(PLAYER_NUMBER)
 ps = players[number]                                     // by reference
 flags = player_info_flags(ps.flags)
-frame = code_symbol_residual(PLAYER_FRAME, ps.frame | (flags & (DF_DEAD | DF_GIB)), ps.frame)  // bits 8-9
+frame = code_symbol_residual(PLAYER_FRAME, ps.frame | (flags & (DF_DEAD | DF_GIB)) | ps.frame_age << 10, ps.frame)
+ps.frame_age = frame == ps.frame ? min(ps.frame_age + 1, 15) : 0
 player_origins_and_angles(ps, flags)                     // sections 5.3 and 5.4
-if flags & DF_MODEL:    code_blob_byte(PLAYER_MODEL)
-if flags & DF_SKIN_NUM: code_blob_byte(PLAYER_SKIN)
-if flags & DF_EFFECTS:  code_blob_byte(PLAYER_EFFECTS)
+if flags & DF_MODEL:    code_blob_byte(PLAYER_MISC)
+if flags & DF_SKIN_NUM: code_blob_byte(PLAYER_MISC)
+if flags & DF_EFFECTS:  code_blob_byte(PLAYER_MISC)
 if flags & DF_WEAPON_FRAME: ps.weapon_frame = code_symbol_residual(PLAYER_WEAPON_FRAME, ps.weapon_frame, ps.weapon_frame)
 ps.flags = flags; ps.frame = frame
 ```
 
-`DF_DEAD` is 1<<8 and `DF_GIB` 1<<9. The origin coords come first (flag
+`DF_DEAD` is 1<<8 and `DF_GIB` 1<<9. `frame_age` counts the records of the
+player since its frame last changed. The origin coords come first (flag
 bits 0-2, 2 or 4 bytes each), then the angles (flag bits 3-5, 2 bytes
 each).
 
@@ -636,11 +589,11 @@ for i in 0..3 over (U_ORIGIN_1, U_ANGLE_1), (U_ORIGIN_2, U_ANGLE_2), (U_ORIGIN_3
     entity_origin(es, i, bits & origin_i)                            // section 5.5
     if bits & angle_i:
         if protocol.has_fte_float_coords:
-            code_symbol(ENTITY_ANGLE, 3 | (model << 6))
-            code_symbol(ENTITY_ANGLE, 3 | (model << 6) | (1 << 14))
+            code_symbol(ENTITY_ANGLE, 3 | (model << 7))
+            code_symbol(ENTITY_ANGLE, 3 | (model << 7) | (1 << 15))
         else:
-            q = min(byte_residual_bucket(es.angle_residuals[i]), 15)
-            v = code_symbol_residual(ENTITY_ANGLE, i | (q << 2) | (model << 6), es.angles[i])
+            q = byte_residual_bucket(es.angle_residuals[i])        // at most 16
+            v = code_symbol_residual(ENTITY_ANGLE, i | (q << 2) | (model << 7), es.angles[i])
             es.angle_residuals[i] = v - es.angles[i] (mod 256); es.angles[i] = v
 if more & U_FTE_TRANS and protocol.fte & FTE_PEXT_TRANS:          code_blob_byte(ENTITY_MISC)
 if more & U_FTE_SCALE:                                         code_blob_byte(ENTITY_MISC)
@@ -697,32 +650,29 @@ else:
     temp_entity_point(t)                                         // section 5.6
 ```
 
-### 4.11 Hidden payloads (`SegmentWalker::hidden_payload`)
+### 4.11 Hidden payloads (`SegmentWalker::hidden_block`)
 
 A `DEM_MULTIPLE` frame with mask 0 carries blocks `[u32 len][u16 type][len
-bytes]`:
+bytes]`. The payload loop (4.5) reads one COMMAND symbol per block:
 
 ```
-loop:
-    if error: return
-    tag = blob_byte(HIDDEN_TAG)
-    if tag == 0: escape(); continue
-    if tag == 2: return
-    if tag != 1: error; return
-    len  = code_blob_bytes(HIDDEN_LENGTH, 4)
-    type = code_blob_bytes(HIDDEN_TYPE, 2)
-    if type == MVD_HIDDEN_USERCMD (1) and len == 23: usercmd()
-    else:                                            copy_blob(HIDDEN_MISC, len)
+hidden_block(c):
+    if c == 2:                                   // a usercmd block
+        write 23 as u32le, MVD_HIDDEN_USERCMD (1) as u16le; p += 6
+        usercmd()
+    else:                                        // the block as it is
+        len = code_blob_bytes(HIDDEN_MISC, 4)
+        copy_blob(HIDDEN_MISC, 2)                // the type
+        copy_blob(HIDDEN_MISC, len)
 ```
 
 **usercmd blocks** (`SegmentWalker::usercmd`). mvdsv writes one hidden block of
 type 1 per player input when usercmd recording is on (`sv_user.c`
 `SV_DebugClientCommand`), 23 bytes: player u8, dropnum u8, msec u8, pitch,
 yaw and roll as f32le, forward, side and up moves as i16le, buttons u8,
-impulse u8. Every block of type 1 and length 23 is coded so, field by field
-into stream `USERCMD`, whatever its bytes; its angles on the 360/65536 grid are
-numeric fields (section 5.6, stream `USERCMD_ANGLE`). The context's kind is in
-bits 12-15:
+impulse u8. Symbol 2 codes such a block field by field into stream `USERCMD`;
+its angles, all on the 360/65536 grid, are numeric fields (section 5.6, stream
+`USERCMD_ANGLE`). The context's kind is in bits 12-15:
 
 ```
 usercmd():
@@ -732,12 +682,7 @@ usercmd():
     s = usercmds[player]
     s.drop = code_symbol(USERCMD, (1 << 12) | s.drop)
     s.msec = code_symbol(USERCMD, (2 << 12) | s.msec)
-    grid = symbol(USERCMD, (3 << 12) | s.grid)                           // not written
-    if grid > 7: error; return
-    s.grid = grid
-    for a in 0..3:
-        if grid & (1 << a): usercmd_grid_angle(a, s.angles[a])                 // section 5.6
-        else: for k in 0..4: code_symbol(USERCMD, (4 << 12) | (a << 2) | k)
+    for a in 0..3: usercmd_grid_angle(a, s.angles[a])                          // section 5.6
     for m in 0..3:
         low = code_symbol(USERCMD, (5 << 12) | (m << 8) | (s.moves[m] & 0xff))
         high = code_symbol(USERCMD, (6 << 12) | (m << 8) | low)
@@ -747,14 +692,14 @@ usercmd():
     usercmds[player] = s
 ```
 
-`grid` bit `a` says angle `a` is on the grid: there is an integer `n` in
--32768..32767 with `grid_to_f32_bits(n as u16)` (5.6) equal to the four bytes
-of the angle as a u32le. The client sends its angles as 16-bit values and the
-server stores exactly that value times 360/65536, so in practice every angle is on
-the grid; -0.0, NaN, +180.0 and anything else are not, and are kept as their
-four bytes. A type-1 block of another length goes to `HIDDEN_MISC` like every
-other block. A segment without usercmd blocks has neither `USERCMD` nor
-`USERCMD_ANGLE` in its table.
+An angle is on the grid if there is an integer `n` in -32768..32767 with
+`grid_to_f32_bits(n as u16)` (5.6) equal to the four bytes of the angle as a
+u32le. The client sends its angles as 16-bit values and the server stores
+exactly that value times 360/65536, so in practice every angle is on the
+grid; -0.0, NaN, +180.0 and anything else are not. A block with an angle off
+the grid, or of another length or type, is copied as it is. A segment
+without usercmd blocks on the grid has neither `USERCMD` nor `USERCMD_ANGLE`
+in its table.
 
 ## 5. Numeric fields (`numeric.rs`, `walker.rs`)
 
@@ -767,12 +712,12 @@ and updates the state.
 
 | Field | Streams | Coded by |
 |---|---|---|
-| player origin, axis a = 0..2 | 16 + a (16-bit), 27 + a (float) | `player_origins_and_angles` (5.3) |
-| player angle, axis a = 0..2 | 19 + a | `player_origins_and_angles` (5.4) |
-| entity origin, axis a = 0..2 | 22 + a (16-bit), 30 + a (float) | `entity_origin` (5.5) |
-| usercmd angle | 33 | `usercmd_grid_angle` (5.6) |
-| sound origin | 25 | `sound` (4.9) |
-| temp-entity origin | 26 | `temp_entity_beam`, `temp_entity_point` (5.6) |
+| player origin, axis a = 0..2 | 16 (16-bit), 21 (float) | `player_origins_and_angles` (5.3) |
+| player angle, axis a = 0..2 | 17 | `player_origins_and_angles` (5.4) |
+| entity origin, axis a = 0..2 | 18 (16-bit), 22 (float) | `entity_origin` (5.5) |
+| usercmd angle | 23 | `usercmd_grid_angle` (5.6) |
+| sound origin | 19 | `sound` (4.9) |
+| temp-entity origin | 20 | `temp_entity_beam`, `temp_entity_point` (5.6) |
 
 The state of this section is walker state (4.3): fresh for every segment,
 all zero.
@@ -789,7 +734,7 @@ all zero.
   u32le at the cursor (`p += 4`). Returns `v` and the residual kept as
   state, `r`.
 
-### 5.2 Tracks and prediction helpers (`numeric.rs:AxisTrack`, `FloatTrack`, `time_deltas`; `math.rs:div_round`)
+### 5.2 Tracks and prediction helpers (`numeric.rs:AxisTrack`, `time_deltas`; `math.rs:div_round`)
 
 ```
 time_deltas(frame_times = (last, previous), t) -> (now, before):
@@ -803,43 +748,34 @@ div_round(a i32, b i32 > 0) -> i32:          // halves round away from zero
     return a < 0 ? -q : q
 ```
 
-`AxisTrack`: the latest 16-bit values of one player or entity on one axis.
-`last, previous: u16; residual: i32` (the residual of a
-16-bit field: it fits 16 bits).
+`AxisTrack`: the latest values of one player or entity on one axis: 16-bit
+values, zero-extended, or the f32 bit patterns of float coordinates.
+`last, previous: u32; residual: i32`.
 
 ```
-velocity     = (last - previous) as i16 as i32
+velocity     = (last - previous) as i16 as i32       // of the low 16 bits
 push(v, r):  previous = last; last = v; residual = r
 hold():      push(last, 0)                   // a value left out of its update did not change
-predict_linear() -> u16:
-    return last + (velocity as u16)                                  // mod 2^16
+predict_linear() -> u32:
+    return last + (last - previous)                                  // mod 2^32
 predict_time_scaled(now, before) -> u16:
-    if now == before or before <= 0 or now < 0: return predict_linear()
-    return last + (div_round(velocity * min(now, 32767), min(before, 32767)) as u16)
-```
-
-`FloatTrack`: the latest float coordinates of one player or entity on one
-axis, as f32 bit patterns. `last_bits, previous_bits: u32; residual: i32`.
-
-```
-push(v, r):  previous_bits = last_bits; last_bits = v; residual = r
-hold():      push(last_bits, 0)
+    if now == before or before <= 0 or now < 0: return predict_linear() as u16
+    return (last as u16) + (div_round(velocity * min(now, 32767), min(before, 32767)) as u16)
 
 float_origin(stream, a, sent, track):
     if not sent: track.hold(); return
-    pred = last_bits + (last_bits - previous_bits)                   // u32 wrapping
     f    = [residual_bucket(track.residual), a]
-    v, r = code_u32(stream, f, pred)
+    v, r = code_u32(stream, f, track.predict_linear())
     track.push(v, r)
 ```
 
-A player or entity has an `AxisTrack` and a `FloatTrack` per origin axis.
-An origin update, coded or left out, goes to the track of the coordinate
-width in force (`protocol.has_float_coords`, 4.1); the track of the other
-width is not touched, and is found as it was left when a server data brings
-its width back.
+A 16-bit field takes the low 16 bits of `predict_linear()` and pushes its
+value zero-extended. A player or entity has one track per origin axis,
+whatever the coordinate width in force (`protocol.has_float_coords`, 4.1):
+after a server data that changes the width, the first values are predicted
+from those of the other width.
 
-### 5.3 Player origins: streams 16-18 and 27-29 (`SegmentIo::player_origins_and_angles`)
+### 5.3 Player origins: streams 16 and 21 (`SegmentIo::player_origins_and_angles`)
 
 Called by `player_info` (4.7) with the player's state and the flags of the
 record. `time_deltas` runs for every record of the player, whatever its
@@ -850,22 +786,22 @@ player_origins_and_angles(ps, flags):
     (now, before) = time_deltas(ps.frame_times, time)
     for a in 0..3:
         sent = flags & (DF_ORIGIN << a)
-        if protocol.has_float_coords:                   // stream 27 + a
-            float_origin(27 + a, a, sent, ps.float_origins[a])
+        if protocol.has_float_coords:                   // stream 21
+            float_origin(21, a, sent, ps.origins[a])
         elif not sent:
             ps.origins[a].hold()
-        else:                                           // stream 16 + a
+        else:                                           // stream 16
             s    = ps.origins[a]
             pred = s.predict_time_scaled(now, before)
-            f    = [residual_bucket(s.residual), residual_bucket(s.velocity)]
-            v, r = code_u16(16 + a, f, pred)
+            f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
+            v, r = code_u16(16, f, pred)
             s.push(v, r)
     for a in 0..3: player angle a                       // section 5.4
 ```
 
 `pred` and `f` are computed before the push.
 
-### 5.4 Player angles: streams 19-21
+### 5.4 Player angles: stream 17
 
 The second loop of `player_origins_and_angles`, with the same `now` and
 `before`:
@@ -876,14 +812,14 @@ if not flags & (DF_ANGLES << a):
     s.hold()
 else:
     pred = s.predict_time_scaled(now, before)
-    f    = [residual_bucket(s.residual), residual_bucket(s.velocity)]
-    v, r = code_u16(19 + a, f, pred)
+    f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
+    v, r = code_u16(17, f, pred)
     s.push(v, r)
 ```
 
 Angles are 16-bit whether the coordinates are float or not.
 
-### 5.5 Entity origins: streams 22-24 and 30-32 (`SegmentIo::entity_origin`)
+### 5.5 Entity origins: streams 18 and 22 (`SegmentIo::entity_origin`)
 
 Called by `entity_delta` (4.8) for every axis of every entity word, with
 `es`, the state of the extended entity number (at most 511 + 512 + 1024 =
@@ -891,31 +827,29 @@ Called by `entity_delta` (4.8) for every axis of every entity word, with
 
 ```
 entity_origin(es, a, sent):
-    if protocol.has_float_coords:                       // stream 30 + a
-        float_origin(30 + a, a, sent, es.float_origins[a])
+    if protocol.has_float_coords:                       // stream 22
+        float_origin(22, a, sent, es.origins[a])
     elif not sent:
         es.origins[a].hold()
-    else:                                               // stream 22 + a
+    else:                                               // stream 18
         s    = es.origins[a]
-        f    = [residual_bucket(s.residual), residual_bucket(s.velocity)]
-        v, r = code_u16(22 + a, f, s.predict_linear())
+        f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
+        v, r = code_u16(18, f, s.predict_linear() as u16)
         s.push(v, r)
 ```
 
 Entity origins use no time.
 
-### 5.6 Usercmd angles (33), sounds (25), temp entities (26)
+### 5.6 Usercmd angles (23), sounds (19), temp entities (20)
 
-**Usercmd angles, stream 33** (`SegmentIo::usercmd_grid_angle`). Called
-by `usercmd` (4.11) for an angle on the grid, with `s =
-usercmds[player].angles[a]`; the track of an angle off the grid is not
-touched.
+**Usercmd angles, stream 23** (`SegmentIo::usercmd_grid_angle`). Called
+by `usercmd` (4.11), with `s = usercmds[player].angles[a]`.
 
 ```
 usercmd_grid_angle(a, s):
     f    = [residual_bucket(s.residual), residual_bucket(s.velocity), a]
-    pred = s.predict_linear()
-    r    = the next value of stream 33 under numeric_context(33, f)
+    pred = s.predict_linear() as u16
+    r    = the next value of stream 23 under numeric_context(23, f)
     g    = pred + (r as u16)                                         // the grid value, mod 2^16
     write grid_to_f32_bits(g) as u32le at the cursor; p += 4
     s.push(g, (g - pred) as i16 as i32)
@@ -937,22 +871,22 @@ grid_to_f32_bits(g):
 `w + 113` is the biased exponent of `m * 2^-13`, the last term its fraction
 without the leading bit.
 
-**Sounds, stream 25**: three `code_u16`, each predicted from the latest
-16-bit origin of the sound's player or entity (4.9).
+**Sounds, stream 19**: three `code_u16`, each predicted from the low 16
+bits of the latest origin of the sound's player or entity (4.9).
 
-**Temp entities, stream 26** (`SegmentWalker::temp_entity`), with the
+**Temp entities, stream 20** (`SegmentWalker::temp_entity`), with the
 walker's `temp_entity_last[3]`:
 
 ```
 temp_entity_beam(kind, origin):                 // TE_LIGHTNING_1, _2, _3 (5, 6, 9)
-    for i in 0..3: start[i], _ = code_u16(26, [i | 1 << 2, kind], origin[i])
-    for i in 0..3: temp_entity_last[i], _ = code_u16(26, [i | 2 << 2, kind], start[i])
+    for i in 0..3: start[i], _ = code_u16(20, [i | 1 << 2, kind], origin[i])
+    for i in 0..3: temp_entity_last[i], _ = code_u16(20, [i | 2 << 2, kind], start[i])
 
 temp_entity_point(kind):
-    for i in 0..3: temp_entity_last[i], _ = code_u16(26, [i, kind], temp_entity_last[i])
+    for i in 0..3: temp_entity_last[i], _ = code_u16(20, [i, kind], temp_entity_last[i])
 ```
 
-`origin` is the latest 16-bit origin of the player the beam starts at, or
+`origin` is the low 16 bits of the latest origin of the player the beam starts at, or
 zeros (4.10).
 
 ## 6. Entropy coding (`rans.rs`)
@@ -970,13 +904,9 @@ body of their own: their bytes are coded as tokens on three of these streams
 
 ### 6.1 Stream body
 
-```
-rans_len u32 | rans[rans_len] | extra (rest of the body)
-```
-
-`rans` is the rANS stream (section 6.4). `extra` holds the mantissa
-bits of a numeric stream (section 6.4); for a structural stream it must be empty
-(`rans.rs:unpack`, `StreamDecoder::is_done`).
+A stream body is the words of one rANS stream (section 6.4), u16le each. The
+mantissa bits of a numeric stream are in the same words
+(`rans.rs:StreamDecoder::new`).
 
 ### 6.2 Model (`rans.rs:read_model_header`, `read_model`)
 
@@ -1037,7 +967,7 @@ only symbol of a table has `frequency` 4096.
 
 ### 6.4 Symbol decode (`rans.rs:DecoderModel::decode`, `RansDecoder`)
 
-State: `x` u32 and a word cursor over `rans`.
+State: `x` u32 and a word cursor over the body.
 
 ```
 init: high = word(); low = word(); x = (high << 16) | low; error if x < 2^16
@@ -1065,38 +995,40 @@ f)`; the symbol is the bucket `b`, 0 to 64. Then
 
 ```
 n = (b + 1) / 2                         // bit length of |v|
-m = ((n > 0 ? 1 : 0) << max(n - 1, 0)) | bits.read(max(n - 1, 0))     // u32
+m = ((n > 0 ? 1 : 0) << max(n - 1, 0)) | mantissa(max(n - 1, 0))      // u32
 v = (b is even) ? (m as i32).wrapping_neg() : m as i32                  // b = 0 gives 0
 ```
 
-`bits` reads `extra` as an LSB-first bit stream (bit `k` of the stream is
-bit `k % 8` of byte `k / 8`); a bit past the end is an over-read
-(section 1). `read(n)` reads `n` bits, the first one read being bit 0 of the
-result; `read(0) = 0`. Buckets 63 and 64 (n = 32) give `m` up to 2^32 - 1;
-`m` is reinterpreted as i32 before the sign, and the negation wraps.
+The mantissa bits come from the state (`RansDecoder::bits`):
 
-`numeric_context(stream, f)` (built where `walker.rs` codes each field; `lz.rs:bucket_context`
-for streams 34 and 35), with `c(v, m) =
-min(v, m)`:
+```
+mantissa(k):                            // k <= 31
+    if k <= 16: return bits(k)
+    low = bits(16); return low | bits(k - 16) << 16
+bits(k):                                // k <= 16; bits(0) = 0 and changes nothing
+    v = x & (2^k - 1); x >>= k
+    if x < 2^16: x = (x << 16) | word()
+    return v
+```
+
+Buckets 63 and 64 (n = 32) give `m` up to 2^32 - 1; `m` is reinterpreted as
+i32 before the sign, and the negation wraps.
+
+`numeric_context(stream, f)` uses `c(v, m) = min(v, m)`.
 
 | Stream | Context |
 |---|---|
-| 16-18 | `c(f0, 19) \| c(f1, 19) << 5` |
-| 19-21 | `c(f0, 23) \| c(f1, 23) << 5` |
-| 22-24 | `c(f0, 17) \| c(f1, 17) << 5` |
-| 25, 26 | `f0 \| f1 << 4` |
-| 27-32 | `c(f0, 63) \| f1 << 6` |
-| 33 | `c(f0, 23) \| c(f1, 23) << 5 \| f2 << 10` |
-| 34, 35 | `f0` |
+| 16-18, 23 | `c(f0, 23) \| c(f1, 23) << 5 \| f2 << 10` |
+| 19, 20 | `f0 \| f1 << 4` |
+| 21, 22 | `c(f0, 63) \| f1 << 6` |
+| 24, 25 | `f0` |
 
 ### 6.5 End of a stream
 
 A structural or numeric stream is complete only if the state is back at
-2^16 and every word of `rans` was read (the word cursor equals `rans_len`,
-which is therefore even and at least 4). A numeric stream's mantissa bits
-must also end within the last byte of `extra`:
-`ceil(bits_read / 8) == len(extra)`, at most 7 padding bits
-(`StreamDecoder::is_done`, `BitReader::is_done`).
+2^16 and every word of its body was read: the word cursor equals the length
+of the body, which is therefore even and at least 4
+(`StreamDecoder::is_done`).
 An incomplete stream is an error. No stream stores how many symbols it
 holds: the walk decides how many it reads.
 
@@ -1109,20 +1041,20 @@ streams hold the tokens, each coded as any other stream of its kind:
 
 | Stream | Per token | Context |
 |---|---|---|
-| 34 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = residual_bucket(length of the token before)`, 0 for the first token |
+| 24 `LZ_LENGTH` | every token: the match length, 0 for a literal | `f0 = residual_bucket(length of the token before)`, 0 for the first token |
 | 15 `LZ_LITERAL` | a literal: the byte | the byte produced before it, 0 at the start |
-| 35 `LZ_DISTANCE` | a match: the distance | `f0 = residual_bucket(length)` |
+| 25 `LZ_DISTANCE` | a match: the distance | `f0 = residual_bucket(length)` |
 
 ```
 out = []                                   // the blob bytes
 previous = 0
 while len(out) < blob_total:
-    length = value(34, [residual_bucket(previous)])
+    length = value(24, [residual_bucket(previous)])
     if length < 0: error
     if length == 0:
         out.push(symbol(15, last byte of out, or 0 if out is empty))
     else:
-        distance = value(35, [residual_bucket(length)])
+        distance = value(25, [residual_bucket(length)])
         if distance < 1 or distance > len(out): error
         if length > blob_total - len(out): error
         repeat length times: out.push(out[len(out) - distance])    // byte by byte: a match may overlap itself
@@ -1130,9 +1062,8 @@ while len(out) < blob_total:
 ```
 
 `value` decodes a numeric value (section 6.4) and `symbol` a structural symbol;
-an absent stream is an error. Afterwards
-streams 34 and 35 must be complete (section 6.5), and stream 15 once the
-walk is done (section 3.3). With `blob_total = 0` no token is read. A
+an absent stream is an error. The three
+streams must be complete (section 6.5) once the walk is done (section 3.3). With `blob_total = 0` no token is read. A
 decoder accepts any tokens that follow these rules; the tokens an encoder
 writes are in section 8.
 
@@ -1157,7 +1088,7 @@ reference's):
 | Variant | When |
 |---|---|
 | `NotMvdz` | the magic is not `MVDZ` |
-| `UnsupportedVersion` | the version is not 3 |
+| `UnsupportedVersion` | the version is not 1 |
 | `Corrupt` | every other rule of this document |
 | `MemoryLimit` | the file is valid but needs more memory than the reader allows, or a size that does not fit its address space |
 | `Io` | the input could not be read |
@@ -1215,7 +1146,7 @@ its blob parser (rule 10) on its own.
    start like an MVD demo (`NotMvd`): empty input and a gzip stream (bytes `1f 8b`) are
    refused. Any other input is accepted when both hold: its first frame is a whole frame
    of type 1, 3, 4, 5 or 6 carrying more than its header; and that frame walks without an
-   escape (section 4), or 16 more whole frames of type 1 to 6 follow it (`frame_run`,
+   escape or a tail (section 4, rule 12), or 16 more whole frames of type 1 to 6 follow it (`frame_run`,
    rule 2). The check reads the first segment (rule 2) only. A damaged demo with an
    intact start is encoded.
    The unchecked entry point (the fuzz targets' `encode_any`) writes any bytes.
@@ -1279,12 +1210,12 @@ its blob parser (rule 10) on its own.
          if quantized_weight(q + 1) <= w: q = q + 1
          return (w * w > quantized_weight(q) * quantized_weight(q + 1)) ? q + 1 : q   // u128
      ```
-   * A segment whose walk fails counts as all tail: only its blob tokens (streams 15, 34
-     and 35) are counted. A segment whose walk succeeds is counted as walked, also when
+   * A segment whose walk fails counts as all tail: only its blob tokens (streams 15, 24
+     and 25) are counted. A segment whose walk succeeds is counted as walked, also when
      rule 5 then writes it another way: the models do not depend on pass 2.
    * While the models block of all models would exceed 2^22 bytes, coded or raw
      (section 7), the model with the longest raw model is dropped (ties: highest stream
-     id), never those of streams 15, 34 and 35 (`segment.rs:fit_models_block`).
+     id), never those of streams 15, 24 and 25 (`segment.rs:fit_models_block`).
 5. **Segments** (`encode.rs:encode_segment`): a segment is written the first of these
    ways that works:
    * transform-coded (section 3), if its walk succeeds;
@@ -1351,8 +1282,10 @@ its blob parser (rule 10) on its own.
     * **Sizer** (`protocol.rs:ProtocolState::command_body_size`): `command_body_size(c, b)`
       is the number of body bytes (the command byte excluded) of command `c` whose body
       starts at `b[0]`, or `None` if `c` is unknown or the body does not fit in `b`. It
-      chooses between walking a command and escaping, and gives the length that
-      `copy_command_body` codes (section 4.2). Primitives: `skip(n)` (fails if fewer than
+      sizes the commands the walk has no layout for: it chooses between copying such a
+      command and escaping, and gives the length that `copy_command_body` codes (section
+      4.2). The commands with a layout (3, 6, 21, 23, 42, 47, 48, 66) are not sized.
+      Primitives: `skip(n)` (fails if fewer than
       `n` bytes are left), `u8`, `u16`, `u32` (little-endian; fail if short), `str` (to
       and including the next NUL; fails if there is none).
 
@@ -1360,8 +1293,6 @@ its blob parser (rule 10) on its own.
       |---|---|---|
       | 1, 27, 28, 34, 35 | `SVC_NOP`, `SVC_KILLED_MONSTER`, `SVC_FOUND_SECRET`, `SVC_SMALL_KICK`, `SVC_BIG_KICK` | empty |
       | 2, 9, 31 | `SVC_DISCONNECT`, `SVC_STUFF_TEXT`, `SVC_FINALE` | str |
-      | 3 | `SVC_UPDATE_STAT` | skip 2 |
-      | 6 | `SVC_SOUND` | `ch = u16`; if `ch & SND_VOLUME` skip 1; if `ch & SND_ATTENUATION` skip 1; skip `1 + 3*coord` |
       | 8 | `SVC_PRINT` | skip 1; str |
       | 10 | `SVC_SET_ANGLE` | skip `1 + 3*angle` |
       | 11 | `SVC_SERVER_DATA` | loop { `v = u32`; if `v == 28` break; skip 4 }; skip 4; str; skip 4; str; skip 40 |
@@ -1369,9 +1300,7 @@ its blob parser (rule 10) on its own.
       | 14 | `SVC_UPDATE_FRAGS` | skip 3 |
       | 19 | `SVC_DAMAGE` | skip `2 + 3*coord` |
       | 20 | `SVC_SPAWN_STATIC` | skip `4 + 3*(coord + angle)` |
-      | 21, 66 | `SVC_FTE_SPAWN_STATIC_2`, `SVC_FTE_SPAWN_BASELINE_2` | `w = u16`; `delta(w)` |
       | 22 | `SVC_SPAWN_BASELINE` | skip `2 + 4 + 3*(coord + angle)` |
-      | 23 | `SVC_TEMP_ENTITY` | `t = u8`; t in {`TE_LIGHTNING_1`, `TE_LIGHTNING_2`, `TE_LIGHTNING_3`}: skip `2 + 6*coord`; t in {0, 1, 3, 4, 7, 8, 10, 11, 13}: skip `3*coord`; t in {`TE_GUNSHOT`, `TE_BLOOD`}: skip `1 + 3*coord`; else `None` |
       | 24, 32, 44 | `SVC_SET_PAUSE`, `SVC_CD_TRACK`, `SVC_CHOKE_COUNT` | skip 1 |
       | 26 | `SVC_CENTER_PRINT` | str |
       | 29 | `SVC_SPAWN_STATIC_SOUND` | skip `3*coord + 3` |
@@ -1382,47 +1311,30 @@ its blob parser (rule 10) on its own.
       | 39, 53 | `SVC_MUZZLE_FLASH`, `SVC_UPDATE_PL` | skip 2 |
       | 40 | `SVC_UPDATE_USER_INFO` | skip 5; str |
       | 41 | `SVC_DOWNLOAD` | `n = u16` as i16; skip 1; if `n > 0` skip `n` |
-      | 42 | `SVC_PLAYER_INFO` | skip 1; `f = u16`; skip 1; for i in 0..3: if `f & (DF_ORIGIN << i)` skip coord; for i in 0..3: if `f & (DF_ANGLES << i)` skip 2; skip 1 for each of `DF_MODEL`, `DF_SKIN_NUM`, `DF_EFFECTS`, `DF_WEAPON_FRAME` that is set |
       | 43 | `SVC_NAILS` | `n = u8`; skip `6*n` |
       | 45, 46 | `SVC_MODEL_LIST`, `SVC_SOUND_LIST` | skip 1; loop { str; break if it was just the NUL }; skip 1 |
-      | 47 | `SVC_PACKET_ENTITIES` | loop { `w = u16`; if `w == 0` break; `delta(w)` } |
-      | 48 | `SVC_DELTA_PACKET_ENTITIES` | skip 1; then as 47 |
       | 49, 50 | `SVC_MAX_SPEED`, `SVC_ENT_GRAVITY` | skip 4 |
       | 51 | `SVC_SET_INFO` | skip 1; str; str |
       | 52 | `SVC_SERVER_INFO` | str; str |
       | 54 | `SVC_NAILS_2` | `n = u8`; skip `7*n` |
       | any other | | `None` |
 
-      `delta(w)` (`ProtocolState::skip_entity_delta`):
-
-      ```
-      bits = w & ~511; more = 0
-      if bits & U_MORE_BITS: bits |= u8
-      if bits & U_FTE_EVEN_MORE and fte != 0:
-          more = u8
-          if more & U_FTE_YET_MORE: more |= u8 << 8
-      if bits & U_MODEL: skip 1   elif more & U_FTE_MODEL_DBL: skip 2
-      for m in [U_FRAME, U_COLOR_MAP, U_SKIN, U_EFFECTS]: if bits & m: skip 1
-      for (o, a) in [(U_ORIGIN_1, U_ANGLE_1), (U_ORIGIN_2, U_ANGLE_2), (U_ORIGIN_3, U_ANGLE_3)]:
-          if bits & o: skip coord
-          if bits & a: skip angle
-      if more & U_FTE_TRANS and fte & FTE_PEXT_TRANS: skip 1
-      if more & U_FTE_SCALE: skip 1
-      if more & U_FTE_FATNESS: skip 1
-      if more & U_FTE_COLOR_MOD and fte & FTE_PEXT_COLOR_MOD: skip 3
-      ```
-
-    * **Escape** (section 4.5): when the next command byte is 0, unknown to the sizer, or
-      its body does not fit before the payload end. `n` is the length of the rest of the
-      payload; the end (255) follows.
+    * **Escape** (section 4.5): when the next command byte is 0, or has no layout and
+      is unknown to the sizer or its body does not fit before the payload end. `n` is the
+      length of the rest of the payload; the end (255) follows.
+    * **A frame that does not walk** (`segment.rs:walk`): a command with a layout is
+      walked as it is. If its frame then fails (a read past the segment, or a payload that
+      does not end where its length says), the segment is walked again from its start
+      with every byte from the start of that frame on in the `TAIL` blob stream.
     * **Entity gap** (section 4.8): `d = ((e - prev - 1) & 511) + 1` (1..512), coded
       directly if `d < 255`, else as 255 followed by the two bytes of `d`.
-    * **Temp entity** (section 4.10): a payload with a type the row of 23 does not size is
-      escaped, so the last branch of section 4.10 sees only types 0, 1, 3, 4, 7, 8, 10, 11
-      and 13.
-    * **Hidden payload** (section 4.11): tag 2 at the end of the payload; tag 0 (an escape
-      of the rest, then tag 2) when fewer than 6 bytes remain or the block length is 0 or
-      runs past the payload. The grid bits of a usercmd block are `math.rs:grid_from_f32_bits`.
+    * **Temp entity** (section 4.10): a command 23 with a type above 13, or without a
+      type byte, is escaped, so the last branch of section 4.10 sees only types 0, 1, 3,
+      4, 7, 8, 10, 11 and 13.
+    * **Hidden payload** (section 4.11): 255 at the end of the payload; 0 (an escape of
+      the rest, then 255) when fewer than 6 bytes remain or the block length is 0 or runs
+      past the payload; 2 for a block of length 23 and type 1 whose three angles are on
+      the grid (`math.rs:grid_from_f32_bits`); else 1.
 13. **Residuals** (section 5): `(v - pred) as i16 as i32` for a 16-bit field of value `v`,
     `(v - pred) as i32` for a 32-bit field, and `(g - pred) as i16 as i32` for a usercmd
     angle of grid value `g` (`math.rs:grid_from_f32_bits`). Appendix A has their buckets and
@@ -1444,9 +1356,7 @@ its blob parser (rule 10) on its own.
    (`log2_fixed`, `entropy`, `cross`) and the renormalization test of the rANS encoder
    (Appendix A), and 128 for the one comparison of `quantize` (section 8, rule 4).
 3. **A server data takes effect within its payload**: later commands of the same payload
-   use the new coordinate width. A match with the other width leaves the tracks of this
-   one as they were (section 5.2), and a sound or beam is predicted from the latest
-   16-bit origin whatever happened since.
+   use the new coordinate width. The tracks are shared by both widths (section 5.2).
 4. **Time is segment-relative**: every walker and predictor state starts fresh in each
    segment, time at 0. A player's second record in a segment measures its previous
    time delta from 0.
@@ -1496,7 +1406,8 @@ order (u16le each), the fallback table and the own tables in the order of their 
 one byte per symbol: its quantized count.
 
 **rANS encoder** (`rans.rs:rans_encode`): state `x = 2^16`. Encode the symbols in
-reverse order: with `frequency`, `cumulative` of the symbol in its table: if
+reverse order, the mantissa bits of a numeric value before its bucket: with `frequency`,
+`cumulative` of the symbol in its table: if
 `x >= ((2^16 >> 12) << 16) * frequency` (compared in 64 bits: the product is 2^32 for
 `frequency` 4096), emit the word `x & 0xFFFF` and `x >>= 16`; then
 `x = ((x / frequency) << 12) + x % frequency + cumulative`. Finally emit `x & 0xFFFF` then
@@ -1505,7 +1416,9 @@ reverse order: with `frequency`, `cumulative` of the symbol in its table: if
 leaves `x` as it is and may be skipped; with no other symbol the body is the 4 bytes of
 the state 2^16.
 
-**Mantissa bits** (`math.rs:bucket`, `BitWriter`): for a value v != 0, `n = bitlen(|v|)`,
-bucket `2n - 1 + (v < 0)`, and the `n - 1` bits of `|v|` below its leading one, appended
-least significant first to the bit stream; v = 0 is bucket 0 with no bits. The last byte
-is padded with zero bits.
+**Mantissa bits** (`math.rs:bucket`, `RansEncoder::push_bits`): for a value v != 0,
+`n = bitlen(|v|)`, bucket `2n - 1 + (v < 0)`, and the `k = n - 1` bits `m` of `|v|` below
+its leading one; v = 0 is bucket 0 with no bits. In the reverse order of the encoder:
+`push_bits(m >> 16, k - 16)` if `k > 16`, then `push_bits(m & 0xFFFF, min(k, 16))`, then
+the bucket. `push_bits(v, k)`: if `x >= 2^(32 - k)` (in 64 bits) emit the word
+`x & 0xFFFF` and `x >>= 16`; then `x = (x << k) | v`.

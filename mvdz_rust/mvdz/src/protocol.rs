@@ -16,22 +16,24 @@ pub(crate) const DEM_SET: u8 = 2;
 pub(crate) const DEM_SINGLE: u8 = 4;
 pub(crate) const DEM_STATS: u8 = 5;
 
-pub(crate) const SVC_DAMAGE: u8 = 19;
+const SVC_DAMAGE: u8 = 19;
 pub(crate) const SVC_DELTA_PACKET_ENTITIES: u8 = 48;
-pub(crate) const SVC_NAILS: u8 = 43;
-pub(crate) const SVC_NAILS_2: u8 = 54;
+const SVC_NAILS: u8 = 43;
+const SVC_NAILS_2: u8 = 54;
+pub(crate) const SVC_FTE_SPAWN_STATIC_2: u8 = 21;
+pub(crate) const SVC_FTE_SPAWN_BASELINE_2: u8 = 66;
 pub(crate) const SVC_PACKET_ENTITIES: u8 = 47;
 pub(crate) const SVC_PLAYER_INFO: u8 = 42;
-pub(crate) const SVC_PRINT: u8 = 8;
+const SVC_PRINT: u8 = 8;
 pub(crate) const SVC_SERVER_DATA: u8 = 11;
-pub(crate) const SVC_SET_INFO: u8 = 51;
+const SVC_SET_INFO: u8 = 51;
 pub(crate) const SVC_SOUND: u8 = 6;
-pub(crate) const SVC_STUFF_TEXT: u8 = 9;
+const SVC_STUFF_TEXT: u8 = 9;
 pub(crate) const SVC_TEMP_ENTITY: u8 = 23;
-pub(crate) const SVC_UPDATE_FRAGS: u8 = 14;
-pub(crate) const SVC_UPDATE_PING: u8 = 36;
+const SVC_UPDATE_FRAGS: u8 = 14;
+const SVC_UPDATE_PING: u8 = 36;
 pub(crate) const SVC_UPDATE_STAT: u8 = 3;
-pub(crate) const SVC_UPDATE_STAT_LONG: u8 = 38;
+const SVC_UPDATE_STAT_LONG: u8 = 38;
 
 pub(crate) const SND_ATTENUATION: u16 = 1 << 14;
 pub(crate) const SND_VOLUME: u16 = 1 << 15;
@@ -163,8 +165,6 @@ impl ProtocolState {
         const SVC_ENT_GRAVITY: u8 = 50;
         const SVC_FINALE: u8 = 31;
         const SVC_FOUND_SECRET: u8 = 28;
-        const SVC_FTE_SPAWN_BASELINE_2: u8 = 66;
-        const SVC_FTE_SPAWN_STATIC_2: u8 = 21;
         const SVC_INTERMISSION: u8 = 30;
         const SVC_KILLED_MONSTER: u8 = 27;
         const SVC_LIGHT_STYLE: u8 = 12;
@@ -184,30 +184,9 @@ impl ProtocolState {
         const SVC_UPDATE_PL: u8 = 53;
         const SVC_UPDATE_USER_INFO: u8 = 40;
 
-        const TE_EXPLOSION: u8 = 3;
-        const TE_KNIGHT_SPIKE: u8 = 8;
-        const TE_LAVA_SPLASH: u8 = 10;
-        const TE_LIGHTNING_BLOOD: u8 = 13;
-        const TE_SPIKE: u8 = 0;
-        const TE_SUPER_SPIKE: u8 = 1;
-        const TE_TAR_EXPLOSION: u8 = 4;
-        const TE_TELEPORT: u8 = 11;
-        const TE_WIZ_SPIKE: u8 = 7;
-
         match command {
             SVC_NOP | SVC_KILLED_MONSTER | SVC_FOUND_SECRET | SVC_SMALL_KICK | SVC_BIG_KICK => {}
             SVC_DISCONNECT | SVC_STUFF_TEXT | SVC_CENTER_PRINT | SVC_FINALE => skip_c_str(rest)?,
-            SVC_UPDATE_STAT => skip(rest, 2)?,
-            SVC_SOUND => {
-                let channel = read_u16(rest)?;
-                if channel & SND_VOLUME != 0 {
-                    skip(rest, 1)?;
-                }
-                if channel & SND_ATTENUATION != 0 {
-                    skip(rest, 1)?;
-                }
-                skip(rest, 1 + 3 * self.coord_size())?;
-            }
             SVC_PRINT => {
                 skip(rest, 1)?;
                 skip_c_str(rest)?;
@@ -233,22 +212,7 @@ impl ProtocolState {
             SVC_UPDATE_FRAGS => skip(rest, 3)?,
             SVC_DAMAGE => skip(rest, 2 + 3 * self.coord_size())?,
             SVC_SPAWN_STATIC => skip(rest, 4 + 3 * (self.coord_size() + self.angle_size()))?,
-            SVC_FTE_SPAWN_STATIC_2 | SVC_FTE_SPAWN_BASELINE_2 => {
-                let word = u32::from(read_u16(rest)?);
-                self.skip_entity_delta(rest, word)?;
-            }
             SVC_SPAWN_BASELINE => skip(rest, 2 + 4 + 3 * (self.coord_size() + self.angle_size()))?,
-            SVC_TEMP_ENTITY => match read_u8(rest)? {
-                TE_LIGHTNING_1 | TE_LIGHTNING_2 | TE_LIGHTNING_3 => {
-                    skip(rest, 2 + 6 * self.coord_size())?;
-                }
-                TE_SPIKE | TE_SUPER_SPIKE | TE_EXPLOSION | TE_TAR_EXPLOSION | TE_WIZ_SPIKE
-                | TE_KNIGHT_SPIKE | TE_LAVA_SPLASH | TE_TELEPORT | TE_LIGHTNING_BLOOD => {
-                    skip(rest, 3 * self.coord_size())?;
-                }
-                TE_GUNSHOT | TE_BLOOD => skip(rest, 1 + 3 * self.coord_size())?,
-                _ => return None,
-            },
             SVC_SET_PAUSE | SVC_CD_TRACK | SVC_CHOKE_COUNT => skip(rest, 1)?,
             SVC_SPAWN_STATIC_SOUND => skip(rest, 3 * self.coord_size() + 3)?,
             SVC_INTERMISSION => skip(rest, 3 * self.wide_coord_size() + 3 * self.angle_size())?,
@@ -264,26 +228,6 @@ impl ProtocolState {
                 skip(rest, 1)?;
                 if size > 0 {
                     skip(rest, size.cast_unsigned() as usize)?;
-                }
-            }
-            SVC_PLAYER_INFO => {
-                skip(rest, 1)?;
-                let flags = read_u16(rest)?;
-                skip(rest, 1)?;
-                for axis in 0..3 {
-                    if flags & DF_ORIGIN << axis != 0 {
-                        skip(rest, self.coord_size())?;
-                    }
-                }
-                for axis in 0..3 {
-                    if flags & DF_ANGLES << axis != 0 {
-                        skip(rest, 2)?;
-                    }
-                }
-                for flag in [DF_MODEL, DF_SKIN_NUM, DF_EFFECTS, DF_WEAPON_FRAME] {
-                    if flags & flag != 0 {
-                        skip(rest, 1)?;
-                    }
                 }
             }
             SVC_NAILS => {
@@ -304,18 +248,6 @@ impl ProtocolState {
                     }
                 }
                 skip(rest, 1)?;
-            }
-            SVC_PACKET_ENTITIES | SVC_DELTA_PACKET_ENTITIES => {
-                if command == SVC_DELTA_PACKET_ENTITIES {
-                    skip(rest, 1)?;
-                }
-                loop {
-                    let word = u32::from(read_u16(rest)?);
-                    if word == 0 {
-                        break;
-                    }
-                    self.skip_entity_delta(rest, word)?;
-                }
             }
             SVC_MAX_SPEED | SVC_ENT_GRAVITY => skip(rest, 4)?,
             SVC_SET_INFO => {
@@ -348,51 +280,6 @@ impl ProtocolState {
     #[inline]
     fn angle_size(&self) -> usize {
         if self.has_fte_float_coords { 2 } else { 1 }
-    }
-
-    fn skip_entity_delta(&self, rest: &mut &[u8], word: u32) -> Option<()> {
-        let mut bits = word & !511;
-        let mut more = 0u32;
-        if bits & U_MORE_BITS != 0 {
-            bits |= u32::from(read_u8(rest)?);
-        }
-        if bits & U_FTE_EVEN_MORE != 0 && self.fte != 0 {
-            more = u32::from(read_u8(rest)?);
-            if more & U_FTE_YET_MORE != 0 {
-                more |= u32::from(read_u8(rest)?) << 8;
-            }
-        }
-        if bits & U_MODEL != 0 {
-            skip(rest, 1)?;
-        } else if more & U_FTE_MODEL_DBL != 0 {
-            skip(rest, 2)?;
-        }
-        for flag in [U_FRAME, U_COLOR_MAP, U_SKIN, U_EFFECTS] {
-            if bits & flag != 0 {
-                skip(rest, 1)?;
-            }
-        }
-        for (origin_bit, angle_bit) in ENTITY_ORIGIN_BITS.into_iter().zip(ENTITY_ANGLE_BITS) {
-            if bits & origin_bit != 0 {
-                skip(rest, self.coord_size())?;
-            }
-            if bits & angle_bit != 0 {
-                skip(rest, self.angle_size())?;
-            }
-        }
-        if more & U_FTE_TRANS != 0 && self.fte & FTE_PEXT_TRANS != 0 {
-            skip(rest, 1)?;
-        }
-        if more & U_FTE_SCALE != 0 {
-            skip(rest, 1)?;
-        }
-        if more & U_FTE_FATNESS != 0 {
-            skip(rest, 1)?;
-        }
-        if more & U_FTE_COLOR_MOD != 0 && self.fte & FTE_PEXT_COLOR_MOD != 0 {
-            skip(rest, 3)?;
-        }
-        Some(())
     }
 }
 

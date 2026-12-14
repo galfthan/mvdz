@@ -51,15 +51,6 @@ func (cursor *byteCursor) readUint32() uint32 {
 	return binary.LittleEndian.Uint32(field)
 }
 
-// peekUint16 is 0 if fewer than 2 bytes are left.
-func (cursor *byteCursor) peekUint16() uint16 {
-	unread := cursor.data[cursor.position:]
-	if cursor.isShort || len(unread) < 2 {
-		return 0
-	}
-	return binary.LittleEndian.Uint16(unread)
-}
-
 // skipCString returns the length skipped, the NUL included.
 func (cursor *byteCursor) skipCString() uint32 {
 	if cursor.isShort {

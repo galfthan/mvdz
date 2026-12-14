@@ -27,11 +27,11 @@ Details in [BENCHMARKS.md](BENCHMARKS.md).
 
 | format       | size / raw | decode   |
 | ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.19       | 44 MB/s  |
-| mvdz, `-j 4` | 0.19       | 100 MB/s |
-| gzip -9      | 0.57       | 114 MB/s |
-| xz -9e       | 0.43       | 36 MB/s  |
-| zstd -19     | 0.51       | 145 MB/s |
+| mvdz, `-j 1` | 0.19       | 51 MB/s  |
+| mvdz, `-j 4` | 0.19       | 112 MB/s |
+| gzip -9      | 0.57       | 109 MB/s |
+| xz -9e       | 0.43       | 39 MB/s  |
+| zstd -19     | 0.51       | 157 MB/s |
 
 ## Implementations
 
@@ -46,7 +46,7 @@ Details in [BENCHMARKS.md](BENCHMARKS.md).
 **Q1. Why not just compress the `.mvd` with zstd or xz?**
 
 On the same stratified sample, `zstd -19` gives 0.51 of raw and `xz -9e`
-0.43, against 0.19 for mvdz: mvdz files are about 2.6 times smaller than
+0.43, against 0.19 for mvdz: mvdz files are about 2.7 times smaller than
 zstd -19 and 2.2 times smaller than xz -9e ([BENCHMARKS.md](BENCHMARKS.md)).
 A general-purpose compressor sees bytes; mvdz parses the demo, puts each
 field in its own stream and codes positions and angles as residuals against

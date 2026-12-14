@@ -5,7 +5,7 @@ use crate::fields::{read_array, read_u32, read_u64, write_u32, write_usize};
 use std::time::Duration;
 
 pub(crate) const MAGIC: &[u8; 4] = b"MVDZ";
-pub(crate) const FORMAT_VERSION: u32 = 3;
+pub(crate) const FORMAT_VERSION: u32 = 1;
 pub(crate) const HEADER_SIZE: usize = 60;
 pub(crate) const LEN_FIELD_SIZE: usize = 4;
 pub(crate) const SEGMENT_FIELDS_SIZE: usize = 4 + 4 + 4;
@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(parse_header(b"MVD"), Err(Error::NotMvdz));
         assert_eq!(parse_header(b"XXXX\x02\0\0\0"), Err(Error::NotMvdz));
         assert_eq!(
-            parse_header(b"MVDZ\x01\0\0\0"),
+            parse_header(b"MVDZ\x02\0\0\0"),
             Err(Error::UnsupportedVersion)
         );
         assert_eq!(

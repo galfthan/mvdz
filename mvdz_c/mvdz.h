@@ -1,5 +1,5 @@
 /* Decoder for MVDZ files: losslessly compressed QuakeWorld MVD demos.
- * It follows FORMAT.md, version 3 of the format. */
+ * It follows FORMAT.md, version 1 of the format. */
 #ifndef MVDZ_H
 #define MVDZ_H
 

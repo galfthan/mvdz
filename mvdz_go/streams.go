@@ -21,45 +21,37 @@ const (
 	streamLZLiteral         = 15 // literal bytes of the blob tokens
 
 	// Numeric streams: rANS values, decoded by the walk and the blob tokens.
-	// Origins and angles have one stream per axis: the id below plus the axis.
 	streamPlayerOrigin      = 16
-	streamPlayerAngle       = 19
-	streamEntityOrigin      = 22
-	streamSoundOrigin       = 25
-	streamTempEntityOrigin  = 26
-	streamPlayerFloatOrigin = 27
-	streamEntityFloatOrigin = 30
-	streamUsercmdAngle      = 33
-	streamLZLength          = 34 // match lengths of the blob tokens, 0 for a literal
-	streamLZDistance        = 35 // match distances of the blob tokens
+	streamPlayerAngle       = 17
+	streamEntityOrigin      = 18
+	streamSoundOrigin       = 19
+	streamTempEntityOrigin  = 20
+	streamPlayerFloatOrigin = 21
+	streamEntityFloatOrigin = 22
+	streamUsercmdAngle      = 23
+	streamLZLength          = 24 // match lengths of the blob tokens, 0 for a literal
+	streamLZDistance        = 25 // match distances of the blob tokens
 
 	// Blob streams: plain bytes from the blob tokens, consumed by the walker.
-	streamMask            = 36
-	streamEscapeLength    = 37
-	streamHiddenTag       = 38
-	streamHiddenLength    = 39
-	streamHiddenType      = 40
-	streamPlayerNumber    = 41
-	streamPlayerModel     = 42
-	streamPlayerSkin      = 43
-	streamPlayerEffects   = 44
-	streamEntityHeader    = 45
-	streamEntityGap       = 46
-	streamEntityModel     = 47
-	streamEntityFrame     = 48
-	streamEntityMisc      = 49
-	streamSoundMisc       = 50
-	streamTempEntityMisc  = 51
-	streamRaw             = 52
-	streamTail            = 53
-	streamSet             = 54
-	streamNails           = 55
-	streamHiddenMisc      = 56
-	streamSoundFloat      = 57
-	streamTempEntityFloat = 58
-	streamGeneric         = 59 // the id is 59 plus the command byte
+	streamMask            = 26
+	streamPlayerNumber    = 27
+	streamPlayerMisc      = 28
+	streamEntityHeader    = 29
+	streamEntityGap       = 30
+	streamEntityModel     = 31
+	streamEntityFrame     = 32
+	streamEntityMisc      = 33
+	streamSoundMisc       = 34
+	streamTempEntityMisc  = 35
+	streamRaw             = 36
+	streamTail            = 37
+	streamSet             = 38
+	streamHiddenMisc      = 39
+	streamSoundFloat      = 40
+	streamTempEntityFloat = 41
+	streamGeneric         = 42 // the id is 42 plus the command byte
 
 	firstNumericStream = 16
-	firstBlobStream    = 36
-	streamCount        = 315
+	firstBlobStream    = 26
+	streamCount        = 298
 )

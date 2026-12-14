@@ -3,30 +3,32 @@
 //! the streams. Encode reads the segment: every symbol is proposed from the bytes ahead of
 //! the cursor, and a payload the walk does not end where its length says fails.
 
-use crate::fields::read_usize;
 use crate::math::{byte_residual_bucket, clamped_bucket, grid_from_f32_bits, grid_to_f32_bits};
-use crate::numeric::{AxisTrack, FloatTrack, time_deltas};
+use crate::numeric::{AxisTrack, time_deltas};
 use crate::protocol::{
     DEM_ALL, DEM_MULTIPLE, DEM_READ, DEM_SET, DEM_SINGLE, DEM_STATS, DF_ANGLES, DF_EFFECTS,
     DF_MODEL, DF_ORIGIN, DF_SKIN_NUM, DF_WEAPON_FRAME, ENTITY_ANGLE_BITS, ENTITY_ORIGIN_BITS,
-    FTE_PEXT_COLOR_MOD, FTE_PEXT_TRANS, ProtocolState, SND_ATTENUATION, SND_VOLUME, SVC_DAMAGE,
-    SVC_DELTA_PACKET_ENTITIES, SVC_NAILS, SVC_NAILS_2, SVC_PACKET_ENTITIES, SVC_PLAYER_INFO,
-    SVC_PRINT, SVC_SERVER_DATA, SVC_SET_INFO, SVC_SOUND, SVC_STUFF_TEXT, SVC_TEMP_ENTITY,
-    SVC_UPDATE_FRAGS, SVC_UPDATE_PING, SVC_UPDATE_STAT, SVC_UPDATE_STAT_LONG, TE_BLOOD, TE_GUNSHOT,
-    TE_LIGHTNING_1, TE_LIGHTNING_2, TE_LIGHTNING_3, U_COLOR_MAP, U_EFFECTS, U_FRAME,
-    U_FTE_COLOR_MOD, U_FTE_ENTITY_DBL, U_FTE_ENTITY_DBL_2, U_FTE_EVEN_MORE, U_FTE_FATNESS,
-    U_FTE_MODEL_DBL, U_FTE_SCALE, U_FTE_TRANS, U_FTE_YET_MORE, U_MODEL, U_MORE_BITS, U_SKIN,
+    FTE_PEXT_COLOR_MOD, FTE_PEXT_TRANS, ProtocolState, SND_ATTENUATION, SND_VOLUME,
+    SVC_DELTA_PACKET_ENTITIES, SVC_FTE_SPAWN_BASELINE_2, SVC_FTE_SPAWN_STATIC_2,
+    SVC_PACKET_ENTITIES, SVC_PLAYER_INFO, SVC_SERVER_DATA, SVC_SOUND, SVC_TEMP_ENTITY,
+    SVC_UPDATE_STAT, TE_BLOOD, TE_GUNSHOT, TE_LIGHTNING_1, TE_LIGHTNING_2, TE_LIGHTNING_3,
+    U_COLOR_MAP, U_EFFECTS, U_FRAME, U_FTE_COLOR_MOD, U_FTE_ENTITY_DBL, U_FTE_ENTITY_DBL_2,
+    U_FTE_EVEN_MORE, U_FTE_FATNESS, U_FTE_MODEL_DBL, U_FTE_SCALE, U_FTE_TRANS, U_FTE_YET_MORE,
+    U_MODEL, U_MORE_BITS, U_SKIN,
 };
 use crate::segment::Streams;
 use crate::streams::{
     COMMAND, ENTITY_ANGLE, ENTITY_BITS, ENTITY_FLOAT_ORIGIN, ENTITY_FRAME, ENTITY_GAP,
-    ENTITY_HEADER, ENTITY_MISC, ENTITY_MODEL, ENTITY_MORE, ENTITY_ORIGIN, ESCAPE_LENGTH, GENERIC,
-    HIDDEN_LENGTH, HIDDEN_MISC, HIDDEN_TAG, HIDDEN_TYPE, MASK, NAILS, PLAYER_ANGLE, PLAYER_EFFECTS,
-    PLAYER_FLAGS, PLAYER_FLOAT_ORIGIN, PLAYER_FRAME, PLAYER_MODEL, PLAYER_NUMBER, PLAYER_ORIGIN,
-    PLAYER_SKIN, PLAYER_WEAPON_FRAME, RAW, SET, SOUND_CHANNEL, SOUND_FLOAT, SOUND_MISC,
-    SOUND_NUMBER, SOUND_ORIGIN, STAT_INDEX, STAT_VALUE, TAIL, TEMP_ENTITY_FLOAT, TEMP_ENTITY_MISC,
-    TEMP_ENTITY_ORIGIN, TEMP_ENTITY_TYPE, TIME, TYPE, USERCMD, USERCMD_ANGLE,
+    ENTITY_HEADER, ENTITY_MISC, ENTITY_MODEL, ENTITY_MORE, ENTITY_ORIGIN, GENERIC, HIDDEN_MISC,
+    MASK, PLAYER_ANGLE, PLAYER_FLAGS, PLAYER_FLOAT_ORIGIN, PLAYER_FRAME, PLAYER_MISC,
+    PLAYER_NUMBER, PLAYER_ORIGIN, PLAYER_WEAPON_FRAME, RAW, SET, SOUND_CHANNEL, SOUND_FLOAT,
+    SOUND_MISC, SOUND_NUMBER, SOUND_ORIGIN, STAT_INDEX, STAT_VALUE, TAIL, TEMP_ENTITY_FLOAT,
+    TEMP_ENTITY_MISC, TEMP_ENTITY_ORIGIN, TEMP_ENTITY_TYPE, TIME, TYPE, USERCMD, USERCMD_ANGLE,
 };
+
+const MVD_HIDDEN_USERCMD: u16 = 1;
+const HIDDEN_USERCMD_SIZE: u32 = 23;
+const HIDDEN_USERCMD_COMMAND: u8 = 2;
 
 #[derive(Debug)]
 pub(crate) struct SegmentWalker<'a, const IS_ENCODE: bool> {
@@ -77,18 +79,23 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     }
 
     /// `tail`: the bytes after the last whole frame, all of the `TAIL` blob stream.
-    pub(crate) fn run(&mut self, tail: usize) {
+    pub(crate) fn run(&mut self, tail: usize) -> usize {
         let Some(stop) = self.io.segment().len().checked_sub(tail) else {
             self.io.has_error = true;
-            return;
+            return 0;
         };
         while !self.io.has_error && self.io.position < stop {
+            let start = self.io.position;
             self.frame();
+            if self.io.has_error {
+                return start;
+            }
         }
         if self.io.position != stop {
             self.io.has_error = true;
         }
         self.io.copy_blob(TAIL, tail);
+        stop
     }
 
     /// The streams and the protocol at the end of the segment; `None` after an error.
@@ -108,7 +115,7 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
         self.time = self.time.wrapping_add(u32::from(time_byte));
         let frame_type = self
             .io
-            .code_symbol(TYPE, last_type | u32::from(time_byte.min(32)) << 8);
+            .code_symbol(TYPE, last_type | u32::from(time_byte) << 8);
         self.last_type = frame_type;
         self.target = frame_type >> 3;
         match frame_type & 7 {
@@ -126,54 +133,41 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
         let Some(offset) = self.io.start_payload() else {
             return;
         };
-        if is_hidden {
-            self.hidden_payload();
-        } else {
-            self.payload(frame_type);
-        }
+        self.payload(frame_type, is_hidden);
         self.io.end_payload(offset);
     }
 
-    /// Bytes the walk does not model: for the encoder the rest of the payload.
-    fn escape(&mut self) {
-        let source_len = self.io.payload_rest().len() as u32;
-        let mut len = 0u32;
-        for (index, source_byte) in source_len.to_le_bytes().into_iter().enumerate() {
-            len |= u32::from(self.io.blob_byte(ESCAPE_LENGTH, source_byte)) << (8 * index);
-        }
-        self.io.copy_blob(RAW, len as usize);
-    }
-
-    fn payload(&mut self, frame_type: u8) {
+    /// A hidden payload has blocks for commands, under the frame type 7 no frame has.
+    fn payload(&mut self, frame_type: u8, is_hidden: bool) {
+        const HIDDEN_TYPE_INDEX: usize = 7;
         self.previous_command = 0;
         self.stat_previous_index = 255;
-        let type_index = (frame_type & 7) as usize;
-        let previous_first_class = u32::from(command_class(self.first_command_by_type[type_index]));
+        let type_index = if is_hidden {
+            HIDDEN_TYPE_INDEX
+        } else {
+            (frame_type & 7) as usize
+        };
+        let first = u32::from(self.first_command_by_type[type_index]);
         self.first_command_by_type[type_index] = 255;
         let mut command_index = 0u32;
         while !self.io.has_error {
             if command_index == 1 {
                 self.first_command_by_type[type_index] = self.previous_command;
             }
-            // Bit 15 splits the space: a known previous command is named by
-            // its class, an "other" one (class 15) by its own number.
-            let class = u32::from(command_class(self.previous_command));
-            let context = if class == 15 {
-                0x8000
-                    | u32::from(self.previous_command)
-                    | (type_index as u32) << 8
-                    | command_index.min(7) << 11
+            let context = u32::from(self.previous_command & 31)
+                | command_index.min(15) << 5
+                | (first & 15) << 9
+                | (type_index as u32) << 13;
+            let source_command = if is_hidden {
+                self.io.source_hidden_command()
             } else {
-                class
-                    | command_index.min(15) << 4
-                    | previous_first_class << 8
-                    | (type_index as u32) << 12
+                self.io.source_command(&self.protocol)
             };
-            let source_command = self.io.source_command(&self.protocol);
             let command = self.io.symbol(COMMAND, context, source_command);
             match command {
                 255 => return,
-                0 => self.escape(),
+                0 => self.copy_command_body(RAW, 0),
+                _ if is_hidden => self.hidden_block(command),
                 _ => {
                     self.io.write(command);
                     self.command(command);
@@ -187,11 +181,14 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     /// A command without a layout of its own: the length of its body in three bytes, then
     /// the body. Only the encoder sizes it.
     fn copy_command_body(&mut self, stream: usize, command: u8) {
-        const LENGTH_CONTEXTS: u32 = 0xc000;
-        let source_len = self.io.source_command_body_len(&self.protocol, command);
+        let source_len = if command == 0 {
+            self.io.payload_rest().len() as u32
+        } else {
+            self.io.source_command_body_len(&self.protocol, command)
+        };
         let mut len = 0u32;
         for (index, source_byte) in source_len.to_le_bytes().into_iter().take(3).enumerate() {
-            let context = LENGTH_CONTEXTS | (index as u32) << 8 | u32::from(command);
+            let context = (index as u32) << 8 | u32::from(command);
             len |= u32::from(self.io.symbol(COMMAND, context, source_byte)) << (8 * index);
         }
         self.io.copy_blob(stream, len as usize);
@@ -200,6 +197,10 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     fn command(&mut self, command: u8) {
         match command {
             SVC_PLAYER_INFO => self.player_info(),
+            SVC_FTE_SPAWN_STATIC_2 | SVC_FTE_SPAWN_BASELINE_2 => {
+                let word = self.io.code_blob_bytes(GENERIC + command as usize, 2);
+                self.entity_delta(word);
+            }
             SVC_PACKET_ENTITIES | SVC_DELTA_PACKET_ENTITIES => {
                 self.packet_entities(command == SVC_DELTA_PACKET_ENTITIES);
             }
@@ -216,7 +217,6 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
             }
             SVC_SOUND => self.sound(),
             SVC_TEMP_ENTITY => self.temp_entity(),
-            SVC_NAILS | SVC_NAILS_2 => self.copy_command_body(NAILS, command),
             SVC_SERVER_DATA => {
                 let start = self.io.position;
                 self.copy_command_body(GENERIC + usize::from(SVC_SERVER_DATA), SVC_SERVER_DATA);
@@ -232,25 +232,33 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
     fn player_info(&mut self) {
         const DF_DEAD: u16 = 1 << 8;
         const DF_GIB: u16 = 1 << 9;
+        const MAX_FRAME_AGE: u8 = 15;
         let number = self.io.code_blob_byte(PLAYER_NUMBER);
         let player = &mut self.players[number as usize];
         let flags = self.io.player_info_flags(player.flags);
         let frame = self.io.code_symbol_residual(
             PLAYER_FRAME,
-            u32::from(player.frame) | u32::from(flags & (DF_DEAD | DF_GIB)),
+            u32::from(player.frame)
+                | u32::from(flags & (DF_DEAD | DF_GIB))
+                | u32::from(player.frame_age) << 10,
             player.frame,
         );
+        player.frame_age = if frame == player.frame {
+            (player.frame_age + 1).min(MAX_FRAME_AGE)
+        } else {
+            0
+        };
         let has_float_coords = self.protocol.has_float_coords();
         self.io
             .player_origins_and_angles(player, flags, self.time, has_float_coords);
         if flags & DF_MODEL != 0 {
-            self.io.code_blob_byte(PLAYER_MODEL);
+            self.io.code_blob_byte(PLAYER_MISC);
         }
         if flags & DF_SKIN_NUM != 0 {
-            self.io.code_blob_byte(PLAYER_SKIN);
+            self.io.code_blob_byte(PLAYER_MISC);
         }
         if flags & DF_EFFECTS != 0 {
-            self.io.code_blob_byte(PLAYER_EFFECTS);
+            self.io.code_blob_byte(PLAYER_MISC);
         }
         if flags & DF_WEAPON_FRAME != 0 {
             player.weapon_frame = self.io.code_symbol_residual(
@@ -367,14 +375,14 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
                 .entity_origin(entity, axis, is_origin_sent, has_float_coords);
             if bits & angle_bit != 0 {
                 if self.protocol.has_fte_float_coords() {
-                    self.io.code_symbol(ENTITY_ANGLE, 3 | model << 6);
-                    self.io.code_symbol(ENTITY_ANGLE, 3 | model << 6 | 1 << 14);
+                    self.io.code_symbol(ENTITY_ANGLE, 3 | model << 7);
+                    self.io.code_symbol(ENTITY_ANGLE, 3 | model << 7 | 1 << 15);
                 } else {
                     let residual_bucket =
-                        u32::from(byte_residual_bucket(entity.angle_residuals[axis]).min(15));
+                        u32::from(byte_residual_bucket(entity.angle_residuals[axis]));
                     let angle = self.io.code_symbol_residual(
                         ENTITY_ANGLE,
-                        axis as u32 | residual_bucket << 2 | model << 6,
+                        axis as u32 | residual_bucket << 2 | model << 7,
                         entity.angles[axis],
                     );
                     entity.angle_residuals[axis] = angle.wrapping_sub(entity.angles[axis]);
@@ -486,33 +494,18 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
         }
     }
 
-    /// `dem_multiple` with mask 0: blocks of [u32 len][u16 type][len bytes].
-    /// Tags: 1 block, 2 end, 0 escape (raw bytes).
-    fn hidden_payload(&mut self) {
-        const MVD_HIDDEN_USERCMD: u32 = 1;
-        const HIDDEN_USERCMD_SIZE: u32 = 23;
-        while !self.io.has_error {
-            let source_tag = self.io.source_hidden_tag();
-            match self.io.blob_byte(HIDDEN_TAG, source_tag) {
-                0 => {
-                    self.escape();
-                    continue;
-                }
-                1 => {}
-                2 => return,
-                _ => {
-                    self.io.has_error = true;
-                    return;
-                }
-            }
-            let block_len = self.io.code_blob_bytes(HIDDEN_LENGTH, 4);
-            let block_type = self.io.code_blob_bytes(HIDDEN_TYPE, 2);
-            if block_type == MVD_HIDDEN_USERCMD && block_len == HIDDEN_USERCMD_SIZE {
-                self.usercmd();
-            } else {
-                self.io.copy_blob(HIDDEN_MISC, block_len as usize);
-            }
+    /// A block of a `dem_multiple` with mask 0: [u32 len][u16 type][len bytes]. `command`
+    /// 2 is a usercmd block with its angles on the grid, any other a block as it is.
+    fn hidden_block(&mut self, command: u8) {
+        if command == HIDDEN_USERCMD_COMMAND {
+            self.io.write_u32(HIDDEN_USERCMD_SIZE);
+            self.io.write_u16(MVD_HIDDEN_USERCMD);
+            self.usercmd();
+            return;
         }
+        let block_len = self.io.code_blob_bytes(HIDDEN_MISC, 4);
+        self.io.copy_blob(HIDDEN_MISC, 2);
+        self.io.copy_blob(HIDDEN_MISC, block_len as usize);
     }
 
     /// mvdsv `SV_DebugClientCommand`: player, drop, msec, 3 x f32 angles, 3 x i16 moves,
@@ -531,30 +524,8 @@ impl<'a, const IS_ENCODE: bool> SegmentWalker<'a, IS_ENCODE> {
         state.msec = self
             .io
             .code_symbol(USERCMD, 2 << 12 | u32::from(state.msec));
-        // `hidden_payload` saw all 23 bytes in the payload
-        let mut source_grid = 0u8;
-        for axis in 0..3 {
-            if grid_from_f32_bits(self.io.peek_u32(4 * axis)).is_some() {
-                source_grid |= 1 << axis;
-            }
-        }
-        let grid = self
-            .io
-            .symbol(USERCMD, 3 << 12 | u32::from(state.grid), source_grid);
-        if grid > 7 {
-            self.io.has_error = true;
-            return;
-        }
-        state.grid = grid;
         for (axis, track) in state.angles.iter_mut().enumerate() {
-            if grid & (1 << axis) != 0 {
-                self.io.usercmd_grid_angle(axis, track);
-            } else {
-                for byte_index in 0..4 {
-                    self.io
-                        .code_symbol(USERCMD, 4 << 12 | (axis as u32) << 2 | byte_index);
-                }
-            }
+            self.io.usercmd_grid_angle(axis, track);
         }
         for (axis, axis_move) in state.moves.iter_mut().enumerate() {
             let low = self.io.code_symbol(
@@ -653,6 +624,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
     #[inline(always)]
     fn write(&mut self, byte: u8) {
         if IS_ENCODE {
+            self.has_error |= self.position >= self.source.len();
             self.position += 1;
             return;
         }
@@ -805,7 +777,7 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
 
     /// FORMAT.md 5.2.
     #[inline(always)]
-    fn float_origin(&mut self, stream: usize, axis: usize, is_sent: bool, track: &mut FloatTrack) {
+    fn float_origin(&mut self, stream: usize, axis: usize, is_sent: bool, track: &mut AxisTrack) {
         if !is_sent {
             track.hold();
             return;
@@ -850,23 +822,55 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
         let Some((&command, body)) = self.payload_rest().split_first() else {
             return 255;
         };
+        if matches!(
+            command,
+            SVC_SOUND
+                | SVC_FTE_SPAWN_STATIC_2
+                | SVC_FTE_SPAWN_BASELINE_2
+                | SVC_PLAYER_INFO
+                | SVC_PACKET_ENTITIES
+                | SVC_DELTA_PACKET_ENTITIES
+                | SVC_UPDATE_STAT
+        ) {
+            return command;
+        }
+        if command == SVC_TEMP_ENTITY {
+            return if body.first().is_some_and(|&kind| kind <= 13) {
+                command
+            } else {
+                0
+            };
+        }
         if command == 0 || protocol.command_body_size(command, body).is_none() {
             return 0;
         }
         command
     }
 
-    /// The hidden-block tag of the source (FORMAT.md 4.11): 2 at the payload end, 0 (an
-    /// escape) before a block that cannot be walked, else 1.
-    fn source_hidden_tag(&self) -> u8 {
+    /// The command symbol of a hidden payload of the source (FORMAT.md 4.11): 255 at the
+    /// payload end, 0 (an escape) before a block that cannot be walked, 2 before a usercmd
+    /// block with every angle on the grid, else 1.
+    fn source_hidden_command(&self) -> u8 {
         let rest = self.payload_rest();
         if rest.is_empty() {
-            return 2;
+            return 255;
         }
-        let is_block = rest.len() >= 6
-            && read_usize(&mut &rest[..])
-                .is_some_and(|block_len| (1..=rest.len() - 6).contains(&block_len));
-        u8::from(is_block)
+        let Some((header, body)) = rest.split_first_chunk::<6>() else {
+            return 0;
+        };
+        let block_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let block_type = u16::from_le_bytes([header[4], header[5]]);
+        if block_len == 0 || block_len as usize > body.len() {
+            return 0;
+        }
+        let is_on_grid =
+            || (0..3).all(|axis| grid_from_f32_bits(self.peek_u32(6 + 3 + 4 * axis)).is_some());
+        let is_usercmd = block_len == HIDDEN_USERCMD_SIZE && block_type == MVD_HIDDEN_USERCMD;
+        if is_usercmd && is_on_grid() {
+            HIDDEN_USERCMD_COMMAND
+        } else {
+            1
+        }
     }
 
     /// Of the source command whose body is at the cursor; 0 for decode.
@@ -896,9 +900,9 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
     ) {
         let time_deltas = time_deltas(&mut player.frame_times, time);
         if has_float_coords {
-            for (axis, track) in player.float_origins.iter_mut().enumerate() {
+            for (axis, track) in player.origins.iter_mut().enumerate() {
                 let is_sent = flags & DF_ORIGIN << axis != 0;
-                self.float_origin(PLAYER_FLOAT_ORIGIN + axis, axis, is_sent, track);
+                self.float_origin(PLAYER_FLOAT_ORIGIN, axis, is_sent, track);
             }
         } else {
             for (axis, track) in player.origins.iter_mut().enumerate() {
@@ -906,11 +910,10 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
                     track.hold();
                     continue;
                 }
-                let context = clamped_bucket(track.residual(), 19)
-                    | clamped_bucket(track.velocity(), 19) << 5;
+                let context = track.context(axis);
                 let prediction = track.predict_time_scaled(time_deltas);
-                let (value, residual) = self.code_u16(PLAYER_ORIGIN + axis, context, prediction);
-                track.push(value, residual);
+                let (value, residual) = self.code_u16(PLAYER_ORIGIN, context, prediction);
+                track.push(u32::from(value), residual);
             }
         }
         for (axis, track) in player.angles.iter_mut().enumerate() {
@@ -918,11 +921,10 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
                 track.hold();
                 continue;
             }
-            let context =
-                clamped_bucket(track.residual(), 23) | clamped_bucket(track.velocity(), 23) << 5;
+            let context = track.context(axis);
             let prediction = track.predict_time_scaled(time_deltas);
-            let (value, residual) = self.code_u16(PLAYER_ANGLE + axis, context, prediction);
-            track.push(value, residual);
+            let (value, residual) = self.code_u16(PLAYER_ANGLE, context, prediction);
+            track.push(u32::from(value), residual);
         }
     }
 
@@ -936,8 +938,12 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
         has_float_coords: bool,
     ) {
         if has_float_coords {
-            let stream = ENTITY_FLOAT_ORIGIN + axis;
-            self.float_origin(stream, axis, is_sent, &mut entity.float_origins[axis]);
+            self.float_origin(
+                ENTITY_FLOAT_ORIGIN,
+                axis,
+                is_sent,
+                &mut entity.origins[axis],
+            );
             return;
         }
         let track = &mut entity.origins[axis];
@@ -945,26 +951,23 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
             track.hold();
             return;
         }
-        let context =
-            clamped_bucket(track.residual(), 17) | clamped_bucket(track.velocity(), 17) << 5;
+        let context = track.context(axis);
         let (value, residual) =
-            self.code_u16(ENTITY_ORIGIN + axis, context, track.predict_linear());
-        track.push(value, residual);
+            self.code_u16(ENTITY_ORIGIN, context, track.predict_linear() as u16);
+        track.push(u32::from(value), residual);
     }
 
     /// FORMAT.md 5.6.
     fn usercmd_grid_angle(&mut self, axis: usize, track: &mut AxisTrack) {
-        let context = clamped_bucket(track.residual(), 23)
-            | clamped_bucket(track.velocity(), 23) << 5
-            | (axis as u32) << 10;
-        let prediction = track.predict_linear();
+        let context = track.context(axis);
+        let prediction = track.predict_linear() as u16;
         // `usercmd` saw the source on the grid
         let source_value = grid_from_f32_bits(self.peek_u32(0)).unwrap_or_default();
         let source_residual = source_value.wrapping_sub(prediction).cast_signed();
         let residual = self.residual(USERCMD_ANGLE, context, i32::from(source_residual)) as i16;
         let grid_value = prediction.wrapping_add(residual.cast_unsigned());
         self.write_u32(grid_to_f32_bits(grid_value));
-        track.push(grid_value, i32::from(residual));
+        track.push(u32::from(grid_value), i32::from(residual));
     }
 }
 
@@ -972,11 +975,12 @@ impl<const IS_ENCODE: bool> SegmentIo<'_, IS_ENCODE> {
 struct PlayerState {
     flags: u16,
     frame: u8,
+    /// The player infos since `frame` last changed (FORMAT.md 4.7).
+    frame_age: u8,
     weapon_frame: u8,
     origins: [AxisTrack; 3], // FORMAT.md 5.3
     angles: [AxisTrack; 3],  // FORMAT.md 5.4
     frame_times: (u32, u32),
-    float_origins: [FloatTrack; 3], // FORMAT.md 5.2
 }
 
 /// The previous usercmd fields of one player (FORMAT.md 4.11).
@@ -984,7 +988,6 @@ struct PlayerState {
 struct UsercmdState {
     drop: u8,
     msec: u8,
-    grid: u8,
     buttons: u8,
     impulse: u8,
     moves: [u16; 3],
@@ -998,29 +1001,5 @@ struct EntityState {
     frame: u8,
     model: u8,
     bits: u8,
-    origins: [AxisTrack; 3],        // FORMAT.md 5.5
-    float_origins: [FloatTrack; 3], // FORMAT.md 5.2
-}
-
-#[inline(always)]
-fn command_class(command: u8) -> u8 {
-    const SVC_BAD: u8 = 0;
-    match command {
-        SVC_BAD => 0,
-        SVC_PLAYER_INFO => 1,
-        SVC_DELTA_PACKET_ENTITIES => 2,
-        SVC_PACKET_ENTITIES => 3,
-        SVC_SOUND => 4,
-        SVC_TEMP_ENTITY => 5,
-        SVC_UPDATE_STAT => 6,
-        SVC_UPDATE_STAT_LONG => 7,
-        SVC_PRINT => 8,
-        SVC_SET_INFO => 9,
-        SVC_UPDATE_FRAGS => 10,
-        SVC_UPDATE_PING => 11,
-        SVC_STUFF_TEXT => 12,
-        SVC_NAILS | SVC_NAILS_2 => 13,
-        SVC_DAMAGE => 14,
-        _ => 15,
-    }
+    origins: [AxisTrack; 3], // FORMAT.md 5.5
 }
