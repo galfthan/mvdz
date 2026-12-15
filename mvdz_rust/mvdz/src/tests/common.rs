@@ -5,150 +5,70 @@ use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, ErrorKind, Read};
 
-pub(crate) fn with_size(header: &Header, size: u64) -> Header {
-    Header::new(size, duration_ms(header), header.crc32(), *header.sha256())
+pub(crate) fn with_size(trailer: &Trailer, size: u64) -> Trailer {
+    Trailer::new(
+        size,
+        duration_ms(trailer),
+        trailer.crc32(),
+        *trailer.sha256(),
+    )
 }
 
-pub(crate) fn with_crc32(header: &Header, crc32: u32) -> Header {
-    Header::new(header.size(), duration_ms(header), crc32, *header.sha256())
+pub(crate) fn with_crc32(trailer: &Trailer, crc32: u32) -> Trailer {
+    Trailer::new(
+        trailer.size(),
+        duration_ms(trailer),
+        crc32,
+        *trailer.sha256(),
+    )
 }
 
-pub(crate) fn with_sha256(header: &Header, sha256: [u8; 32]) -> Header {
-    Header::new(header.size(), duration_ms(header), header.crc32(), sha256)
+pub(crate) fn with_sha256(trailer: &Trailer, sha256: [u8; 32]) -> Trailer {
+    Trailer::new(
+        trailer.size(),
+        duration_ms(trailer),
+        trailer.crc32(),
+        sha256,
+    )
 }
 
-fn duration_ms(header: &Header) -> u64 {
-    u64::try_from(header.duration().as_millis()).unwrap_or(u64::MAX)
+fn duration_ms(trailer: &Trailer) -> u64 {
+    u64::try_from(trailer.duration().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Every segment all tail: the encoder's fallback layout.
-pub(crate) fn all_tail(source: &[u8]) -> anyhow::Result<Vec<u8>> {
-    use crate::segment::{ModelBuilder, cut_points, models_body, walk_tail};
-    let protocol = crate::protocol::ProtocolState::default();
-    let walked_segments: Vec<_> = cut_points(source)
-        .windows(2)
-        .map(|cut| {
-            let raw = &source[cut[0]..cut[1]];
-            (raw, walk_tail(raw, protocol))
-        })
-        .collect();
-    let mut model_builder = ModelBuilder::default();
-    let counted: Vec<_> = walked_segments.iter().map(|(_, walked)| walked).collect();
-    model_builder.add(&counted, 1);
-    let models = model_builder.models(1)?;
+/// Every segment stored: the encoder's fallback.
+pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
     let mut segments = Vec::new();
-    for (raw, walked) in &walked_segments {
-        let coded = crate::segment::encode_transform(walked, &models).context("a tail segment")?;
-        let mut segment = segment_header_bytes(
-            raw.len() as u32,
-            crate::segment::duration_ms(raw),
-            crc32fast::hash(raw),
-        );
-        segment.extend_from_slice(&coded);
+    for raw in source.chunks(MAX_RAW_LEN as usize) {
+        let mut segment = segment_header_bytes(raw.len() as u32, 0, crc32fast::hash(raw));
+        segment.extend_from_slice(raw);
         segments.push(segment);
     }
-    let header = Header::new(
-        source.len() as u64,
-        u64::from(crate::segment::duration_ms(source)),
-        crc32fast::hash(source),
-        Sha256::digest(source).into(),
-    );
-    Ok(Parts {
-        header,
-        models: models_body(&models)?,
-        segments,
-    }
-    .build())
-}
-
-/// Every segment stored: the encoder's last fallback, a file without models.
-pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
-    let protocol = crate::protocol::ProtocolState::default();
-    let segments = crate::segment::cut_points(source)
-        .windows(2)
-        .map(|cut| {
-            let raw = &source[cut[0]..cut[1]];
-            let mut segment = segment_header_bytes(
-                raw.len() as u32,
-                crate::segment::duration_ms(raw),
-                crc32fast::hash(raw),
-            );
-            segment.extend_from_slice(&crate::segment::stored(raw, protocol));
-            segment
-        })
-        .collect();
-    let header = Header::new(
-        source.len() as u64,
-        u64::from(crate::segment::duration_ms(source)),
-        crc32fast::hash(source),
-        Sha256::digest(source).into(),
-    );
     Parts {
-        header,
-        models: Vec::new(),
+        trailer: Trailer::new(
+            source.len() as u64,
+            0,
+            crc32fast::hash(source),
+            Sha256::digest(source).into(),
+        ),
         segments,
     }
     .build()
 }
 
-/// The bytes the walk left unstructured: the RAW and TAIL streams of every segment.
-pub(crate) fn unstructured_len(file: &[u8]) -> anyhow::Result<usize> {
-    use crate::streams::{RAW, TAIL};
+pub(crate) fn stored_len(file: &[u8]) -> anyhow::Result<usize> {
     let mut total = 0;
     for segment in parts(file)?.segments {
-        let table = StreamTable::parse(&segment[SEGMENT_FIELDS_SIZE..])?;
-        let unstructured = (table.entries.iter()).filter(|&&(id, _)| id == RAW || id == TAIL);
-        total += unstructured.map(|&(_, size)| size).sum::<usize>();
+        let len = parse_segment_header(&segment)?.raw_len() as usize;
+        if segment.len() == len + SEGMENT_FIELDS_SIZE {
+            total += len;
+        }
     }
     Ok(total)
 }
 
-/// The transform header and bodies of a segment (FORMAT.md 3.1).
-#[derive(Clone)]
-pub(crate) struct StreamTable {
-    /// fte, mvd1
-    pub(crate) fields: [usize; 2],
-    pub(crate) stream_count: usize,
-    /// (id, size)
-    pub(crate) entries: Vec<(usize, usize)>,
-    pub(crate) bodies: Vec<u8>,
-}
-
-impl StreamTable {
-    pub(crate) fn parse(transform: &[u8]) -> anyhow::Result<Self> {
-        use crate::fields::read_usize;
-        let mut rest = transform;
-        let mut next = || read_usize(&mut rest).context("a transform header field");
-        let fields = [next()?, next()?];
-        let stream_count = next()?;
-        let mut entries = Vec::new();
-        for _ in 0..stream_count {
-            let entry = next()?;
-            entries.push((entry & 511, entry >> 9));
-        }
-        Ok(Self {
-            fields,
-            stream_count,
-            entries,
-            bodies: rest.to_vec(),
-        })
-    }
-
-    pub(crate) fn build(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for field in self.fields.into_iter().chain([self.stream_count]) {
-            crate::fields::write_usize(&mut out, field);
-        }
-        for &(id, size) in &self.entries {
-            crate::fields::write_usize(&mut out, id | size << 9);
-        }
-        out.extend_from_slice(&self.bodies);
-        out
-    }
-}
-
 pub(crate) fn several_segments(demo: &[u8]) -> Vec<u8> {
-    demo.repeat(4 * crate::segment::SEGMENT_TARGET_LEN / demo.len().max(1) + 1)
+    demo.repeat(4 * MAX_RAW_LEN as usize / demo.len().max(1) + 1)
 }
 
 #[derive(Debug)]
@@ -279,7 +199,7 @@ pub(crate) fn synthetic(demoinfo: &[(u16, &str)], is_truncated: bool) -> Vec<u8>
     }
     demo.frame(5, 6, &message(8, &[&[3], &c_string("bye\n")]));
     if is_truncated {
-        // a frame cut short: header and part of its length
+        // a frame cut short: trailer and part of its length
         demo.0.extend_from_slice(&[7, 6, 40, 0]);
     }
     demo.0
@@ -491,98 +411,37 @@ pub(crate) fn readers_agree(file: &[u8], what: &str) -> Option<Vec<u8>> {
     first.as_ref().ok().cloned()
 }
 
-/// One entry of a models block (FORMAT.md 2.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ModelEntry {
-    pub stream: usize,
-    pub raw_len: usize,
-    /// The raw model, coded under the meta model.
-    pub coded: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ModelsParts {
-    /// The meta model, raw.
-    pub meta: Vec<u8>,
-    pub entries: Vec<ModelEntry>,
-}
-
-pub(crate) fn models_parts(body: &[u8]) -> anyhow::Result<ModelsParts> {
-    use crate::fields::{read_bytes, read_length_prefixed, read_usize};
-    let mut rest = body;
-    let own_count = read_usize(&mut &*rest).context("the meta model's own count")?;
-    let meta_len = 4 + 2 * own_count + (own_count + 1) * 256;
-    let meta = read_bytes(&mut rest, meta_len)
-        .context("the meta model")?
-        .to_vec();
-    let count = read_usize(&mut rest).context("the entry count")?;
-    let entries = (0..count)
-        .map(|_| {
-            Some(ModelEntry {
-                stream: read_usize(&mut rest)?,
-                raw_len: read_usize(&mut rest)?,
-                coded: read_length_prefixed(&mut rest)?.to_vec(),
-            })
-        })
-        .collect::<Option<_>>()
-        .context("a models entry")?;
-    Ok(ModelsParts { meta, entries })
-}
-
-impl ModelsParts {
-    pub(crate) fn build(&self) -> Vec<u8> {
-        use crate::fields::write_usize;
-        let mut body = self.meta.clone();
-        write_usize(&mut body, self.entries.len());
-        for entry in &self.entries {
-            for field in [entry.stream, entry.raw_len, entry.coded.len()] {
-                write_usize(&mut body, field);
-            }
-            body.extend_from_slice(&entry.coded);
-        }
-        body
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Parts {
-    pub header: Header,
-    pub models: Vec<u8>,
+    pub trailer: Trailer,
     pub segments: Vec<Vec<u8>>,
 }
 
 pub(crate) fn parts(file: &[u8]) -> anyhow::Result<Parts> {
-    let header = parse_header(file)?;
-    let mut offset = HEADER_SIZE;
-    let mut next_block = |file: &[u8], fields_len: usize| -> anyhow::Result<Vec<u8>> {
-        let len =
-            crate::fields::read_usize(&mut &file[offset..]).context("a length field")? + fields_len;
-        let block = file[offset + LEN_FIELD_SIZE..offset + LEN_FIELD_SIZE + len].to_vec();
-        offset += LEN_FIELD_SIZE + len;
-        Ok(block)
-    };
-    let models = next_block(file, 0)?;
+    check_header(&file[..HEADER_SIZE])?;
+    let mut rest = &file[HEADER_SIZE..];
     let mut segments = Vec::new();
-    let mut raw = 0;
-    while raw < header.size() {
-        let segment = next_block(file, SEGMENT_FIELDS_SIZE)?;
-        raw += u64::from(parse_segment_header(&segment[..SEGMENT_FIELDS_SIZE])?.raw_len());
-        segments.push(segment);
+    while rest.len() > TRAILER_SIZE {
+        let len = crate::fields::read_u32(&mut rest).context("segment length")? as usize;
+        let (body, next) = rest
+            .split_at_checked(len + SEGMENT_FIELDS_SIZE)
+            .context("segment")?;
+        segments.push(body.to_vec());
+        rest = next;
     }
     Ok(Parts {
-        header,
-        models,
+        trailer: parse_trailer(rest)?,
         segments,
     })
 }
 
 impl Parts {
     pub(crate) fn build(&self) -> Vec<u8> {
-        let mut out = header_bytes(&self.header).to_vec();
-        write_models(&mut out, &self.models);
+        let mut out = HEADER.to_vec();
         for segment in &self.segments {
             write_segment(&mut out, segment);
         }
+        out.extend_from_slice(&self.trailer.bytes());
         out
     }
 }

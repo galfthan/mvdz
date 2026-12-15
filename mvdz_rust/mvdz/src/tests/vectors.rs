@@ -88,593 +88,72 @@ fn multi_demoinfo() -> Vec<u8> {
     demo
 }
 
-/// Returns (models block body, transform body). The structural streams are coded under
-/// context 0; the blob bytes go through the tokens as the encoder's do.
-fn transform_body(
-    structural: &[(usize, &[u8])],
-    blobs: &[(usize, &[u8])],
-) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let blob_bytes: Vec<u8> = (blobs.iter())
-        .flat_map(|(_, blob)| blob.iter().copied())
-        .collect();
-    let blob_counts: Vec<(usize, usize)> =
-        (blobs.iter()).map(|&(id, blob)| (id, blob.len())).collect();
-    let tokens = crate::lz::tokens(&blob_bytes);
-    token_body(structural, &blob_counts, &tokens)
-}
-
-/// As [`transform_body`], with the blob streams' counts and their tokens given.
-fn token_body(
-    structural: &[(usize, &[u8])],
-    blob_counts: &[(usize, usize)],
-    tokens: &crate::lz::Tokens,
-) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let (models, body) = token_models(structural, blob_counts, tokens)?;
-    Ok((crate::segment::models_body(&models)?, body))
-}
-
-/// The models by stream id before they are coded, and the transform body.
-type TokenModels = (Vec<Option<crate::rans::FileModel>>, Vec<u8>);
-
-/// As [`token_body`], with the models not yet coded.
-fn token_models(
-    structural: &[(usize, &[u8])],
-    blob_counts: &[(usize, usize)],
-    tokens: &crate::lz::Tokens,
-) -> anyhow::Result<TokenModels> {
-    use crate::rans;
-    use crate::streams::{LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL, is_structural};
-    fn file_model(alphabet_size: usize, symbols: &[u8], contexts: &[u16]) -> rans::FileModel {
-        let mut tally = rans::Tally::new(alphabet_size);
-        tally.add(symbols, contexts);
-        tally.file_model()
-    }
-    const UNCODABLE: &str = "every symbol has a code";
-    let structural_streams: Vec<(usize, rans::StreamSymbols)> = (structural.iter())
-        .map(|&(id, symbols)| {
-            let stream = rans::StreamSymbols {
-                symbols: symbols.to_vec(),
-                contexts: vec![0; symbols.len()],
-                mantissas: Vec::new(),
-            };
-            (id, stream)
-        })
-        .collect();
-    let token_streams = [
-        (LZ_LITERAL, &tokens.literals),
-        (LZ_LENGTH, &tokens.lengths),
-        (LZ_DISTANCE, &tokens.distances),
-    ];
-    let streams = (structural_streams.iter())
-        .map(|(id, stream)| (*id, stream))
-        .chain(token_streams);
-    // (id, model, body)
-    let mut coded: Vec<(usize, rans::FileModel, Vec<u8>)> = Vec::new();
-    for (id, stream) in streams {
-        if !stream.symbols.is_empty() {
-            let alphabet_size = if is_structural(id) {
-                rans::STRUCTURAL_ALPHABET_SIZE
-            } else {
-                rans::NUMERIC_ALPHABET_SIZE
-            };
-            let model = file_model(alphabet_size, &stream.symbols, &stream.contexts);
-            let body = rans::encode_stream(stream, &model).context(UNCODABLE)?;
-            coded.push((id, model, body));
-        }
-    }
-    coded.sort_by_key(|&(id, ..)| id);
-    let coded_entries = (coded.iter()).map(|(id, _, stream_body)| (*id, stream_body.len()));
-    let entries: Vec<(usize, usize)> = coded_entries.chain(blob_counts.iter().copied()).collect();
-    let mut bodies = Vec::new();
-    let mut models: Vec<Option<rans::FileModel>> = Vec::new();
-    for (id, model, stream_body) in coded {
-        bodies.extend_from_slice(&stream_body);
-        models.resize_with(models.len().max(id + 1), || None);
-        models[id] = Some(model);
-    }
-    let table = StreamTable {
-        fields: [0; 2],
-        stream_count: entries.len(),
-        entries,
-        bodies,
-    };
-    Ok((models, table.build()))
-}
-
-/// A file whose only command loop escapes one command and walks the next, and its demo.
-fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    use crate::streams::{COMMAND, RAW, TIME, TYPE};
-    const DEM_ALL: u8 = 6;
-    const SVC_NOP: u8 = 1;
-    const ESCAPE: u8 = 0;
-    const END: u8 = 255;
-    let payload = [SVC_NOP, SVC_NOP];
-    let demo = [&[0, DEM_ALL][..], &2u32.to_le_bytes(), &payload].concat();
-    let body = transform_body(
-        &[
-            (TIME, &[0]),
-            (TYPE, &[DEM_ALL]),
-            (COMMAND, &[ESCAPE, 1, 0, 0, SVC_NOP, 0, 0, 0, END]),
-        ],
-        &[(RAW, &[SVC_NOP])],
-    )?;
-    Ok((one_segment(&demo, &body)?, demo))
-}
-
-/// A file of one entity word whose `ENTITY_BITS` symbol is `bits_symbol`, after the gap
-/// `gap`, and the demo of entity 5 without bits.
-fn entity_word(gap: u8, bits_symbol: u8) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    use crate::protocol::SVC_PACKET_ENTITIES;
-    use crate::streams::{COMMAND, ENTITY_BITS, ENTITY_GAP, TIME, TYPE};
-    const DEM_ALL: u8 = 6;
-    const END: u8 = 255;
-    let payload = [SVC_PACKET_ENTITIES, 5, 0, 0, 0];
-    let demo = [&[0, DEM_ALL][..], &5u32.to_le_bytes(), &payload].concat();
-    let body = transform_body(
-        &[
-            (TIME, &[0]),
-            (TYPE, &[DEM_ALL]),
-            (COMMAND, &[SVC_PACKET_ENTITIES, END]),
-            (ENTITY_BITS, &[bits_symbol]),
-        ],
-        &[(ENTITY_GAP, &[gap, 0])],
-    )?;
-    Ok((one_segment(&demo, &body)?, demo))
-}
-
-fn one_segment(demo: &[u8], (models, body): &(Vec<u8>, Vec<u8>)) -> anyhow::Result<Vec<u8>> {
-    let crc = crc32fast::hash(demo);
-    let duration_ms = crate::segment::duration_ms(demo);
-    let mut segment = segment_header_bytes(u32::try_from(demo.len())?, duration_ms, crc);
-    segment.extend_from_slice(body);
-    Ok(Parts {
-        header: Header::new(
-            demo.len() as u64,
-            u64::from(duration_ms),
-            crc,
-            Sha256::digest(demo).into(),
-        ),
-        models: models.clone(),
-        segments: vec![segment],
-    }
-    .build())
-}
-
 fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     let mut add = |name: &str, file: Vec<u8>, how: &str| {
         vectors.push((format!("hostile-{name}.mvdz"), file, None, how.to_string()));
     };
-    let demo = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    let base = crate::encode(&several_segments(&demo), 1)?;
+    let demo = synthetic(&[(1, "abc")], false);
+    let base = crate::encode(&demo, 1)?;
     let file_parts = parts(&base)?;
-    assert!(file_parts.segments.len() > 3);
+    let mut other = file_parts.clone();
+    other.trailer = with_size(&other.trailer, u64::MAX);
+    add("size", other.build(), "a claimed size of 2^64 - 1");
+    let mut other = file_parts.clone();
+    other.trailer = with_crc32(&other.trailer, other.trailer.crc32() ^ 1);
+    add("crc", other.build(), "one bit of the demo CRC flipped");
+    let mut other = file_parts.clone();
+    other.segments.extend(file_parts.segments.clone());
+    add("repeated", other.build(), "the segment twice");
+    let mut other = file_parts.clone();
+    other.segments.clear();
+    add("missing", other.build(), "the segment dropped");
+    let mut other = file_parts.clone();
+    other.segments[0].push(0);
+    add("range-trailing", other.build(), "an extra range byte");
+    let mut other = file_parts.clone();
+    other.segments[0].pop();
+    add("range-short", other.build(), "the last range byte dropped");
+    let mut other = file_parts;
+    other.segments[0].truncate(SEGMENT_FIELDS_SIZE + 4);
     add(
-        "base-cut",
-        base[..base.len() - 10].to_vec(),
-        "the base file (a synthetic demo repeated to several segments) without its last 10 bytes",
+        "state",
+        other.build(),
+        "only three bytes of the initial state",
     );
-    let mut edited_file = base.clone();
-    edited_file.push(0);
-    add(
-        "trailing-byte",
-        edited_file,
-        "one byte after the last segment",
-    );
-    let mut edited = file_parts.clone();
-    edited.header = with_size(&edited.header, edited.header.size() + 1);
-    add("header-size", edited.build(), "the header's size + 1");
-    let mut edited = file_parts.clone();
-    edited.header = with_crc32(&edited.header, edited.header.crc32() ^ 1);
-    add(
-        "header-crc",
-        edited.build(),
-        "one bit of the header's CRC-32 flipped",
-    );
-    let mut edited_file = base.clone();
-    edited_file[4] = 2;
-    add("version", edited_file, "version 2");
-    add(
-        "entity-word-zero",
-        entity_word(1, 1 << 7)?.0,
-        "entity 0 with the ENTITY_BITS symbol 128: bit 7 falls off, the word is 0 (FORMAT.md 4.8)",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments.remove(2);
-    add(
-        "dropped-segment",
-        edited.build(),
-        "the third segment removed",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments.swap(1, 2);
-    add(
-        "swapped-segments",
-        edited.build(),
-        "the second and third segments swapped",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments.insert(1, file_parts.segments[1].clone());
-    add(
-        "repeated-segment",
-        edited.build(),
-        "the second segment twice",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments[1][SEGMENT_FIELDS_SIZE - 2] ^= 0x10;
-    add(
-        "segment-crc",
-        edited.build(),
-        "one bit of the second segment's CRC-32 flipped",
-    );
-    let mut edited = file_parts.clone();
-    edited
-        .segments
-        .insert(1, segment_header_bytes(0, 0, crc32fast::hash(&[])));
-    add("segment-empty", edited.build(), "an empty segment");
-    let mut edited = file_parts.clone();
-    edited.segments[0].resize(SEGMENT_FIELDS_SIZE + usize::try_from(MAX_CODED_LEN)? + 1, 0);
-    add(
-        "segment-length",
-        edited.build(),
-        "the first segment padded with zeros to one byte over the largest coded length (2 MiB)",
-    );
-    let mut edited_file = base[..HEADER_SIZE].to_vec();
-    edited_file.extend_from_slice(&(256u32 << 20).to_le_bytes());
-    edited_file.extend_from_slice(&[0; 100]);
-    add(
-        "models-size",
-        edited_file,
-        "a models block of 256 MiB declared in a few bytes",
-    );
-    let mut edited_file = base[..HEADER_SIZE].to_vec();
-    for segment in &file_parts.segments {
-        write_segment(&mut edited_file, segment);
-    }
-    add(
-        "models-missing",
-        edited_file,
-        "the base file without its models block",
-    );
-    let mut one = Demo(Vec::new());
-    one.hidden(
-        0,
-        &[(1, &usercmd_block(0, 0, 13, [0.0; 3], [0; 3], [0, 0]))],
-    );
-    let one = one.0;
-    let usercmd_segment = {
-        use crate::streams::{COMMAND, MASK, TIME, TYPE};
-        const DEM_MULTIPLE: u8 = 3;
-        const USERCMD_BLOCK: u8 = 2;
-        const END: u8 = 255;
-        let structural: [(usize, &[u8]); 3] = [
-            (TIME, &[0]),
-            (TYPE, &[DEM_MULTIPLE]),
-            (COMMAND, &[USERCMD_BLOCK, END]),
-        ];
-        one_segment(&one, &transform_body(&structural, &[(MASK, &[0; 4])])?)?
-    };
-    add(
-        "ucmd-absent",
-        usercmd_segment,
-        "a usercmd block, no USERCMD stream",
-    );
-    let mut edited = file_parts.clone();
-    let mut segment = segment_header_bytes(u32::try_from(MAX_RAW_LEN)?, 0, 0);
-    segment.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0, 0]);
-    edited.header = with_size(&edited.header, MAX_RAW_LEN);
-    edited.segments = vec![segment];
-    add(
-        "segment-declared",
-        edited.build(),
-        "a segment declaring 1 MiB of demo in 9 bytes",
-    );
-    add(
-        "header-short",
-        base[..30].to_vec(),
-        "the first 30 bytes of the header",
-    );
-    add("header-tiny", b"MVDZ\x03".to_vec(), "magic and one byte");
-    let mut edited_file = base;
-    edited_file[3] = b'X';
-    add("magic", edited_file, "the magic `MVDX`");
-    blob_tokens(&mut add)?;
-    stream_table(&mut add)?;
-    models_block(&mut add)
-}
-
-/// One-segment files whose stream table breaks a rule of FORMAT.md 3.1.
-fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    let demo = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    let file_parts = parts(&crate::encode(&demo, 1)?)?;
-    anyhow::ensure!(file_parts.segments.len() == 1, "one segment");
-    let segment = &file_parts.segments[0];
-    let table = StreamTable::parse(&segment[SEGMENT_FIELDS_SIZE..])?;
-    let raw_len = demo.len();
-    let with_table = |table: &StreamTable| {
-        let mut edited = file_parts.clone();
-        edited.segments[0] = [&segment[..SEGMENT_FIELDS_SIZE], &table.build()].concat();
-        edited.build()
-    };
-    let blob_at: Vec<usize> = (0..table.entries.len())
-        .filter(|&index| crate::streams::is_blob(table.entries[index].0))
-        .collect();
-    let last_blob = *blob_at.last().context("a blob stream")?;
-    let mut edited = table.clone();
-    edited.stream_count = 323;
-    add(
-        "table-count",
-        with_table(&edited),
-        "a stream table declaring 323 streams",
-    );
-    let mut edited = table.clone();
-    edited.entries[last_blob].0 = crate::streams::STREAM_COUNT;
-    add(
-        "table-id",
-        with_table(&edited),
-        "a blob stream with id 303, past the last",
-    );
-    let mut edited = table.clone();
-    edited.entries[last_blob].0 = table.entries[blob_at[blob_at.len() - 2]].0;
-    add(
-        "table-dup-id",
-        with_table(&edited),
-        "the last blob stream's id set to the one before it (the same id twice)",
-    );
-    let mut edited = table.clone();
-    let (first_len, second_len) = (table.entries[0].1, table.entries[1].1);
-    anyhow::ensure!(blob_at[0] >= 2, "two coded streams");
-    edited.entries.swap(0, 1);
-    edited.bodies[..first_len + second_len].rotate_left(first_len);
-    add(
-        "table-order",
-        with_table(&edited),
-        "the first two streams swapped, entries and bodies (stream ids not increasing)",
-    );
-    let blob_total: usize = blob_at.iter().map(|&index| table.entries[index].1).sum();
-    let mut edited = table.clone();
-    edited.entries[last_blob].1 += 2 * raw_len + 1 - blob_total;
-    add(
-        "table-blob-total",
-        with_table(&edited),
-        "the last blob stream's size raised so the blob sizes sum to 2 * raw_len + 1",
-    );
-    let mut edited = table.clone();
-    edited.bodies.push(0);
-    add(
-        "table-trailing",
-        with_table(&edited),
-        "one byte after the last stream body",
-    );
-    let mut edited = table.clone();
-    let (first, second) = (blob_at[0], blob_at[1]);
-    edited.entries[first].1 -= 1;
-    edited.entries[second].1 += 1;
-    add(
-        "blob-split",
-        with_table(&edited),
-        "the first two blob streams' sizes moved by one byte: the same blob bytes, split differently",
-    );
-    let first_body_len = table.entries[0].1;
-    let mut edited = table.clone();
-    edited.bodies.drain(first_body_len - 2..first_body_len);
-    edited.entries[0].1 -= 2;
-    add(
-        "rans-short",
-        with_table(&edited),
-        "the first stream body without its last rANS word",
-    );
-    let mut edited = table.clone();
-    edited.bodies[..2].fill(0);
-    add(
-        "rans-low-state",
-        with_table(&edited),
-        "the first stream body's first rANS word zeroed: an initial state below 2^16",
-    );
-    let mut edited = table;
-    edited.bodies.insert(first_body_len, 0);
-    edited.entries[0].1 += 1;
-    add(
-        "rans-odd",
-        with_table(&edited),
-        "one byte after the first stream body's last rANS word: an odd length",
-    );
-    Ok(())
-}
-
-/// Four bytes of tail, with tokens no encoder writes.
-fn blob_tokens(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    use crate::lz::Token;
-    use crate::streams::TAIL;
-    let demo = b"aaaa";
-    let literal = Token::Literal(b'a');
-    for (name, tokens, how) in [
-        (
-            "lz-distance",
-            vec![
-                literal,
-                Token::Match {
-                    len: 3,
-                    distance: 2,
-                },
-            ],
-            "a match reaching 2 bytes back after 1 byte",
-        ),
-        (
-            "lz-overrun",
-            vec![
-                literal,
-                Token::Match {
-                    len: 9,
-                    distance: 1,
-                },
-            ],
-            "a match of 9 bytes where 3 are left",
-        ),
+    for (name, offset) in [
+        ("magic", 0),
+        ("version", 4),
+        ("segment-crc", HEADER_SIZE + 12),
+        ("mode", HEADER_SIZE + 16),
+        ("initial", HEADER_SIZE + 17),
+        ("last", base.len() - TRAILER_SIZE - 1),
+        ("stop", base.len() - TRAILER_SIZE),
     ] {
-        let tokens = crate::lz::code(demo, &tokens);
-        let body = token_body(&[], &[(TAIL, demo.len())], &tokens)?;
-        add(name, one_segment(demo, &body)?, how);
+        let mut edited = base.clone();
+        edited[offset] ^= 255;
+        add(name, edited, &format!("byte {offset} inverted"));
     }
-    let longer = b"aaaaa";
-    let body = token_body(&[], &[(TAIL, longer.len())], &crate::lz::tokens(longer))?;
-    add(
-        "tail-long",
-        one_segment(demo, &body)?,
-        "a `TAIL` stream of raw_len + 1 bytes",
-    );
-    let stored = StreamTable {
-        fields: [0; 2],
-        stream_count: 0,
-        entries: Vec::new(),
-        bodies: demo[..3].to_vec(),
-    };
-    add(
-        "stored-len",
-        one_segment(demo, &(Vec::new(), stored.build()))?,
-        "a stored segment of 4 bytes holding 3",
-    );
-    Ok(())
-}
-
-fn models_block(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    use crate::streams::{LZ_LENGTH, TAIL};
-    const OVER_ONE_PER_CONTEXT: u32 = (1 << 16) + 1;
-    let usercmd = usercmd_demo();
-    let file = crate::encode(&several_segments(&usercmd), 1)?;
-    let file_parts = parts(&file)?;
-    assert!(
-        !file_parts.models.is_empty(),
-        "a segmented normal file has models"
-    );
-    let models = models_parts(&file_parts.models)?;
-    let entries = models.entries.clone();
-    let with_models = |models_body: Vec<u8>| {
-        let mut edited = file_parts.clone();
-        edited.models = models_body;
-        edited.build()
-    };
-    let with_entries = |entries: &[ModelEntry]| {
-        let edited = ModelsParts {
-            meta: models.meta.clone(),
-            entries: entries.to_vec(),
-        };
-        with_models(edited.build())
-    };
-    let mut edited = entries.clone();
-    edited.remove(0);
-    add(
-        "tables-no-entry",
-        with_entries(&edited),
-        "the models block without the entry of a stream the segments code with rANS",
-    );
-    add(
-        "tables-missing",
-        with_models(Vec::new()),
-        "an empty models block: rANS streams without a model",
-    );
-    let mut edited = entries.clone();
-    edited.swap(0, 1);
-    add(
-        "tables-order",
-        with_entries(&edited),
-        "two entries of the models block swapped (stream ids not increasing)",
-    );
-    let mut edited = entries.clone();
-    edited.insert(1, edited[0].clone());
-    add(
-        "tables-dup-id",
-        with_entries(&edited),
-        "an entry of the models block repeated (the same stream id twice)",
-    );
-    let structural_entry = entries
-        .iter()
-        .find(|entry| crate::streams::is_structural(entry.stream))
-        .context("a structural stream's model")?;
-    let numeric_at = entries
-        .iter()
-        .position(|entry| crate::streams::is_numeric(entry.stream))
-        .context("a numeric stream's model")?;
-    let as_stream = |stream: usize| ModelEntry {
-        stream,
-        ..structural_entry.clone()
-    };
-    let mut edited = entries.clone();
-    edited.push(as_stream(crate::streams::TAIL));
-    add(
-        "tables-blob-id",
-        with_entries(&edited),
-        "a model for a blob stream (the tail)",
-    );
-    let mut edited = entries.clone();
-    edited.push(as_stream(crate::streams::STREAM_COUNT));
-    add(
-        "tables-unassigned-id",
-        with_entries(&edited),
-        "a model for a stream id past the last",
-    );
-    add(
-        "tables-empty",
-        with_entries(&[]),
-        "a models block with n = 0",
-    );
-    let mut edited = file_parts.models.clone();
-    edited.push(0);
-    add(
-        "tables-trailing",
-        with_models(edited),
-        "a models block with one byte after its last entry",
-    );
-    let mut edited = entries.clone();
-    edited[0].coded.push(0);
-    add(
-        "tables-padding",
-        with_entries(&edited),
-        "a model whose coded stream has one byte of padding (not consumed exactly)",
-    );
-    let mut edited = entries.clone();
-    edited[numeric_at] = as_stream(entries[numeric_at].stream);
-    add(
-        "tables-alphabet",
-        with_entries(&edited),
-        "a numeric stream's entry holding a structural model (the raw length of alphabet 256)",
-    );
-    let mut edited = entries.clone();
-    edited[0].raw_len = 1 << 22;
-    add(
-        "tables-raw-size",
-        with_entries(&edited),
-        "a model declaring 4 MiB of raw bytes: the models together over the limit",
-    );
-    // three literals: the lengths' model has one table with one symbol, which has every
-    // slot whatever its count, so only the limit refuses the file
-    let literals = b"abc";
-    let tokens = crate::lz::tokens(literals);
-    let (literal_models, body) = token_models(&[], &[(TAIL, literals.len())], &tokens)?;
-    let mut raw_models: Vec<(usize, Vec<u8>)> = (literal_models.iter().enumerate())
-        .filter_map(|(stream, model)| Some((stream, model.as_ref()?.raw().to_vec())))
-        .collect();
-    let (_, lengths) = (raw_models.iter_mut())
-        .find(|(stream, _)| *stream == LZ_LENGTH)
-        .context("a model of the lengths")?;
-    let no_own_contexts = 0u32.to_le_bytes();
-    assert!(lengths.starts_with(&no_own_contexts) && lengths[4] > 0);
-    lengths[4] = crate::math::MAX_QUANTIZED as u8 + 1;
-    let listed: Vec<(usize, &[u8])> = (raw_models.iter())
-        .map(|(stream, raw)| (*stream, &raw[..]))
-        .collect();
-    let models_body = crate::rans::write_models_block(&listed)?.body;
-    add(
-        "tables-quantized",
-        one_segment(literals, &(models_body, body))?,
-        "a quantized count of 66, over the largest, for the only symbol of a table",
-    );
-    let own_count_only = OVER_ONE_PER_CONTEXT.to_le_bytes();
-    let block = crate::rans::write_models_block(&[(entries[0].stream, &own_count_only)])?;
-    add(
-        "tables-own-count",
-        with_models(block.body),
-        "a model declaring 65537 own tables: more than there are contexts",
-    );
+    for (name, offset, value) in [
+        ("length", HEADER_SIZE, u32::MAX),
+        ("empty", HEADER_SIZE + 4, 0),
+        ("raw-length", HEADER_SIZE + 4, MAX_RAW_LEN as u32 + 1),
+        ("coded-longer", HEADER_SIZE + 4, 1),
+        ("range-max", HEADER_SIZE + 17, u32::MAX),
+    ] {
+        let mut edited = base.clone();
+        edited[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        add(name, edited, &format!("u32 at {offset} set to {value}"));
+    }
+    for (index, len) in [5, 8, 11, base.len() - 1].into_iter().enumerate() {
+        add(
+            &format!("cut-{index}"),
+            base[..len].to_vec(),
+            &format!("first {len} bytes"),
+        );
+    }
+    let mut trailing = base;
+    trailing.push(0);
+    add("trailing", trailing, "one byte after the trailer");
     Ok(())
 }
 
@@ -759,14 +238,12 @@ fn mvd1_float_demo() -> Vec<u8> {
 fn mvd1_float_demo_is_walked() -> anyhow::Result<()> {
     let demo = mvd1_float_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
 
-/// Every frame type, every command the sizer knows (FORMAT.md 8
-/// rule 12) and the playerinfo, packet-entity, sound and temp-entity forms, first without
-/// and then with FTE extensions. The walk escapes nothing.
+/// Every frame type, known and opaque commands, then FTE extensions.
 fn commands_demo() -> Vec<u8> {
     const FTE_EXTENSIONS: u32 = 1 << 3 | 1 << 19; // FTE_PEXT_TRANS, FTE_PEXT_COLOR_MOD
     let coords = |x: i16, y: i16, z: i16| [x, y, z].map(i16::to_le_bytes).concat();
@@ -977,14 +454,14 @@ fn commands_demo() -> Vec<u8> {
 
 fn protocol_change_demo() -> Vec<u8> {
     let small = synthetic(&[(0, "{}")], false);
-    let copies = 3 * crate::segment::SEGMENT_TARGET_LEN / (2 * small.len());
+    let copies = 3 * MAX_RAW_LEN as usize / (2 * small.len());
     let mut demo = Demo(small.repeat(copies));
     let server_data = message(
-        crate::protocol::SVC_SERVER_DATA,
+        11,
         &[
             b"MVD1",
-            &(1u32 << 30).to_le_bytes(),
-            &crate::protocol::PROTOCOL_VERSION.to_le_bytes(),
+            &(1u32 << 0).to_le_bytes(),
+            &28u32.to_le_bytes(),
             &1u32.to_le_bytes(),
             &c_string("qw"),
             &0u32.to_le_bytes(),
@@ -1012,7 +489,7 @@ fn entity_words_demo() -> Vec<u8> {
         packet.extend_from_slice(&((511 - index % 511) as u16).to_le_bytes());
     }
     packet.extend_from_slice(&[0, 0]);
-    demo.frame(5, crate::protocol::DEM_ALL, &packet);
+    demo.frame(5, 6, &packet);
     demo.0.extend_from_slice(&synthetic(&[], false));
     demo.0
 }
@@ -1021,7 +498,7 @@ fn entity_words_demo() -> Vec<u8> {
 fn commands_demo_is_walked() -> anyhow::Result<()> {
     let demo = commands_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
@@ -1035,12 +512,12 @@ fn two_matches_demo() -> Vec<u8> {
 fn second_match_starts_from_its_own_server_data() -> anyhow::Result<()> {
     let demo = two_matches_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
 
-/// Three matches in one segment: 16-bit coordinates, float (MVD1), 16-bit again, then a
+/// Three matches with mode changes, 16-bit coordinates, float (MVD1), 16-bit again, then a
 /// sound before the player's next origin.
 fn width_switch_demo() -> Vec<u8> {
     const MVD_PEXT_1_FLOAT_COORDS: u32 = 1 << 0;
@@ -1116,7 +593,7 @@ fn width_switch_demo() -> Vec<u8> {
 fn width_switch_demo_is_walked() -> anyhow::Result<()> {
     let demo = width_switch_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(parts(&file)?.segments.len(), 3);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
@@ -1132,8 +609,8 @@ fn truncated_match_demo() -> Vec<u8> {
 fn frames_are_walked_again_after_a_truncated_match() -> anyhow::Result<()> {
     let demo = truncated_match_demo();
     let file = crate::encode(&demo, 1)?;
-    let unframed_segment_or_two = 2 * crate::segment::SEGMENT_TARGET_LEN;
-    assert!(unstructured_len(&file)? < unframed_segment_or_two);
+    let unframed_segment_or_two = 2 * MAX_RAW_LEN as usize;
+    assert!(stored_len(&file)? < unframed_segment_or_two);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
@@ -1154,8 +631,7 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
     let mut add = |name: &str, file: Vec<u8>, demo: &[u8], how: &str| {
         vectors.push((name.to_string(), file, Some(demo.to_vec()), how.to_string()));
     };
-    // without the input check: some vectors hold non-demo input
-    let encode_any = |demo: &[u8]| anyhow::Ok(crate::encode::encode_any(demo, 1)?);
+    let encode_any = |demo: &[u8]| anyhow::Ok(crate::encode(demo, 1)?);
     let duel_source = "duel = sample8 demo 3fe477dc...1416";
     add(
         "duel.normal.mvdz",
@@ -1201,34 +677,14 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "random.normal.mvdz",
         encode_any(&random)?,
         &random,
-        "3000 random bytes (no frame: all tail), written by the unchecked entry point: rule 1 refuses them",
+        "3000 random bytes",
     );
     let framed = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    add(
-        "framed-as-tail.mvdz",
-        all_tail(&framed)?,
-        &framed,
-        "synthetic demo with demoinfo, forced to all tail (the encoder's fallback layout), models counted from the tail tokens only",
-    );
     add(
         "framed-as-stored.mvdz",
         all_stored(&framed),
         &framed,
-        "the same demo, forced to a stored segment (the encoder's last fallback), no models",
-    );
-    let (escape_walks_on, two_nops) = escape_walks_on()?;
-    add(
-        "escape-walks-on.mvdz",
-        escape_walks_on,
-        &two_nops,
-        "one frame of two svc_nop, the first as an escape of 1 byte, the second walked with its length of 0 (FORMAT.md 4.5): no encoder here writes it",
-    );
-    let (entity_bits_bit_7, entity_5) = entity_word(6, 1 << 7)?;
-    add(
-        "entity-bits-bit-7.mvdz",
-        entity_bits_bit_7,
-        &entity_5,
-        "one entity word whose ENTITY_BITS symbol is 128: bit 7 falls off (FORMAT.md 4.8): no encoder here writes it",
+        "synthetic demo forced to a stored segment",
     );
     add("empty.normal.mvdz", encode_any(b"")?, b"", "an empty demo");
     let usercmd = usercmd_demo();
@@ -1250,14 +706,14 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "commands.normal.mvdz",
         encode_any(&commands)?,
         &commands,
-        "synthetic demo with every frame type, every command of the sizer, the playerinfo, packet-entity, sound and temp-entity forms, then FTE entity extensions",
+        "synthetic demo with every frame type, known and opaque commands, the playerinfo, packet-entity, sound and temp-entity forms, then FTE entity extensions",
     );
     let protocol_change = protocol_change_demo();
     add(
         "protocol-change.normal.mvdz",
         encode_any(&protocol_change)?,
         &protocol_change,
-        "synthetic demo whose second segment announces an MVD1 extension no rule reads: later segments start from the changed protocol (rule 3)",
+        "synthetic demo whose second segment announces a change to MVD1 float coordinates",
     );
     let two_matches = two_matches_demo();
     add(
@@ -1271,28 +727,28 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "width-switch.normal.mvdz",
         encode_any(&width_switch)?,
         &width_switch,
-        "synthetic demo of three matches in one segment: 16-bit coordinates, float (MVD1), 16-bit again, then a sound before the player's next origin",
+        "synthetic demo of three matches with mode changes, 16-bit coordinates, float (MVD1), 16-bit again, then a sound before the player's next origin",
     );
     let truncated_match = truncated_match_demo();
     add(
         "truncated-match.normal.mvdz",
         encode_any(&truncated_match)?,
         &truncated_match,
-        "synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (rule 2)",
+        "synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (section 3)",
     );
     let oversized = oversized_frame_demo();
     add(
         "oversized-frame.normal.mvdz",
         encode_any(&oversized)?,
         &oversized,
-        "synthetic demo with a 1.5 MiB frame of nops: it is cut every 2^20 bytes and the frames go on after it (rule 2)",
+        "synthetic demo with 384 KiB of nops in one frame, cut at 256 KiB, then more frames (section 3)",
     );
     let entity_words = entity_words_demo();
     add(
         "entity-words.normal.mvdz",
         encode_any(&entity_words)?,
         &entity_words,
-        "synthetic demo with a packet of 120000 entity words, three ENTITY_GAP blob bytes per word",
+        "synthetic demo with a packet of 120000 entity words, in descending order",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))
@@ -1316,7 +772,7 @@ fn vectors_reproduce() -> anyhow::Result<()> {
             }
         }
         let mut manifest_text = String::from(
-            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md 7), in its own words.\n",
+            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md), in its own words.\n",
         );
         for (name, file, demo, how) in &vectors {
             std::fs::write(dir().join(name), file)?;
@@ -1346,57 +802,5 @@ fn vectors_reproduce() -> anyhow::Result<()> {
             "{name}: the encoder no longer reproduces the committed vector"
         );
     }
-    Ok(())
-}
-
-/// The canonical parse (FORMAT.md 8) on fixed inputs, for an encoder in another
-/// language to check its parser before it compares whole files.
-fn lz_tokens_text() -> String {
-    use crate::lz::Token;
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut noise = |bound: u64| (rng.next() % bound) as u8;
-    // the fifth byte differs each time: only a chain longer than the limit finds the first
-    let mut over_the_chain_limit = Vec::new();
-    for occurrence in 0..40u8 {
-        over_the_chain_limit.extend_from_slice(b"wxyz");
-        over_the_chain_limit.push(b'0' + occurrence);
-    }
-    over_the_chain_limit.extend_from_slice(b"wxyz0");
-    let few_symbols: Vec<u8> = (0..400).map(|_| b'a' + noise(3)).collect();
-    let mut inputs: Vec<Vec<u8>> = [
-        &b"abc"[..],
-        b"abcXabc",
-        b"abcdXabcdYabcd",
-        b"aaaaaaaaaa",
-        b"\\name\\alice\\team\\red\\name\\bob\\team\\red\\name\\alice\\team\\blue",
-    ]
-    .map(<[u8]>::to_vec)
-    .to_vec();
-    inputs.push(over_the_chain_limit);
-    inputs.push(few_symbols);
-    let mut text = String::from(
-        "# input as hex\ttokens: L<byte as hex> for a literal, M<length>,<distance> for a match\n",
-    );
-    for input in inputs {
-        let tokens: Vec<String> = crate::lz::parse(&input)
-            .into_iter()
-            .map(|token| match token {
-                Token::Literal(byte) => format!("L{byte:02x}"),
-                Token::Match { len, distance } => format!("M{len},{distance}"),
-            })
-            .collect();
-        let _ = writeln!(text, "{}\t{}", hex(&input), tokens.join(" "));
-    }
-    text
-}
-
-#[test]
-fn lz_tokens_reproduce() -> anyhow::Result<()> {
-    let path = dir().join("lz-tokens.tsv");
-    if std::env::var_os("MVDZ_WRITE_VECTORS").is_some() {
-        std::fs::write(&path, lz_tokens_text())?;
-        return Ok(());
-    }
-    assert_eq!(std::fs::read_to_string(&path)?, lz_tokens_text());
     Ok(())
 }

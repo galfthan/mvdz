@@ -8,30 +8,31 @@ bytes as the Rust one.
 ```go
 import mvdz "github.com/vikpe/mvdz/mvdz_go"
 
-// two-pass, from a seekable input, without holding the demo
+// one pass over any bytes, with a decode check per segment
 type Encoder struct {
-    MaxMemory int64 // bytes, approximate; 0: no limit
+    MaxMemory int64 // bytes, approximate; 0: no limit, a segment per thread
 }
-func (encoder Encoder) Encode(output io.Writer, input io.ReadSeeker) error
+func (encoder Encoder) Encode(output io.Writer, input io.Reader) error
 
 // streaming: implements io.Reader
 type Reader struct {
-    MaxMemory int64 // bytes, approximate; 0: 64 MiB; at least 14 MiB
+    MaxMemory int64 // bytes, approximate; 0: 64 MiB; at least one segment
 }
 func NewReader(input io.Reader) (*Reader, error) // reads the header
-func (reader *Reader) Header() Header
 func (reader *Reader) Read(buffer []byte) (int, error)
 
-type Header struct {
-    Size     int64
+// the metadata at the end of the file, without decoding
+func ReadTrailer(input io.ReadSeeker) (Trailer, error)
+type Trailer struct {
+    Size     uint64
     Duration time.Duration
     CRC32    uint32
     SHA256   [sha256.Size]byte // a claim: not checked by decoding
 }
 
 var (
-    ErrNotMVDZ, ErrUnsupportedVersion, ErrCorrupt, ErrMemoryLimit error // decoding
-    ErrNotMVD, ErrDemoTooLarge, ErrInternal, ErrInputChanged      error // encoding
+    ErrNotMVDZ, ErrUnsupportedVersion, ErrCorrupt error // decoding
+    ErrDemoTooLarge, ErrInternal                  error // encoding
 )
 ```
 
@@ -79,8 +80,8 @@ func check(err error) {
 ```
 
 In memory: encode from a `bytes.Reader` into a `bytes.Buffer`, and decode with
-`io.ReadAll` on a `Reader` over a `bytes.Reader`. `reader.Header()` gives the size,
-duration and hashes before any decoding.
+`io.ReadAll` on a `Reader` over a `bytes.Reader`. `ReadTrailer` gives the size,
+duration and hashes without decoding.
 
 Errors are matched with `errors.Is`. Threads follow `GOMAXPROCS`. `Reader` delivers a
 segment only after its CRC-32 is checked.
@@ -93,4 +94,6 @@ go vet ./...
 go test ./...
 ```
 
-The tests read the vectors of `../vectors`.
+The tests read the vectors of `../vectors`. `MVDZ_TEST_DATA=<directory>` adds round
+trips of its `sample/*.mvd`; `MVDZ_REFERENCE_CLI=<path to the Rust mvdz>` checks that
+both write the same file for every vector and demo.

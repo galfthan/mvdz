@@ -13,14 +13,12 @@ callbacks and holds neither. Files are written with the Rust or Go tool.
    than len only at the end of the file */
 typedef size_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
 
-/* receives the demo in order, a segment of at most 1 MiB at a time; segment is valid
-   during the call; returning false stops the decoding (MVDZ_STOPPED) */
+/* receives the demo in order, a segment of at most 256 KiB at a time; segment is
+   valid during the call; returning false stops the decoding (MVDZ_STOPPED) */
 typedef bool (*mvdz_write)(void *context, const uint8_t *segment, size_t segment_len);
 
-/* max_memory: bytes to stay within, approximate; a file whose decoder tables need
-   more is refused; 0: the default, 64 MiB; less than 14 MiB counts as 14 MiB */
 mvdz_error mvdz_decode(mvdz_read read, void *read_context, mvdz_write write,
-                       void *write_context, size_t max_memory);
+                       void *write_context);
 
 typedef struct mvdz_error {
     mvdz_error_kind kind;
@@ -56,7 +54,7 @@ int main(void) {
     if (input == NULL || output == NULL) {
         return 1;
     }
-    mvdz_error error = mvdz_decode(read_file, input, write_segment, output, 0);
+    mvdz_error error = mvdz_decode(read_file, input, write_segment, output);
     fclose(input);
     fclose(output);
     if (error.kind != MVDZ_OK) {
@@ -79,12 +77,12 @@ In memory: a `read` that copies from a buffer, a `write` that appends to one.
   after the last segment, so an error can follow segments already written: discard them.
 - Errors: `MVDZ_NOT_MVDZ`, `MVDZ_UNSUPPORTED_VERSION`, `MVDZ_CORRUPT` (`message` is the
   rule of FORMAT.md that was broken; a read that ends early is "incomplete file"),
-  `MVDZ_MEMORY_LIMIT` (the decoder tables need more than `max_memory`, or `malloc`
-  failed), `MVDZ_STOPPED` (`write` returned false).
-- The header's SHA-256 is not checked (FORMAT.md 10).
+  `MVDZ_MEMORY_LIMIT` (`malloc` failed), `MVDZ_STOPPED` (`write` returned false).
+- The trailer's duration and SHA-256 are not checked (FORMAT.md 2).
 - No global state: calls from several threads are independent.
-- Memory, all from `malloc`: the decoder tables, which `max_memory` limits, and at most
-  8 MiB of working memory. A 199.5 MB demo decodes in 6.5 MiB.
+- Memory, all from `malloc`: two segment buffers, the walk state and the models of one
+  segment. The segment size bounds it on any input; the sample demos decode in under
+  3 MiB of RSS.
 
 ## Build and test
 
@@ -108,6 +106,5 @@ Without make (MSVC): `cl /W3 tests\test.c /Fe:test.exe`, then `test.exe ..\vecto
 ## Layout
 
 One `.c` per module, the names of `mvdz_rust/mvdz/src/` and `mvdz_go/`, each holding
-what decoding reaches: `error fields math streams format protocol numeric crc32 rans lz
-segment walker decode`. `tests/test.c` includes `mvdz.c` to reach the statics;
+what decoding reaches: `error fields math format crc32 range walker segment decode`. `tests/test.c` includes `mvdz.c` to reach the statics;
 `tests/sha256.c` is for the vectors' digests only.

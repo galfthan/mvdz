@@ -2,7 +2,7 @@
 
 use super::common::*;
 use crate::Error;
-use crate::fields::write_usize;
+
 use crate::format::*;
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
@@ -49,16 +49,14 @@ fn structure_rules() -> anyhow::Result<()> {
     assert_eq!(file_parts.build(), file);
     // decoding does not recompute the SHA-256, so the file decodes
     let mut edited = file_parts.clone();
-    edited.header = with_sha256(&edited.header, [0xff; 32]);
+    edited.trailer = with_sha256(&edited.trailer, [0xff; 32]);
     let other_sha256 = edited.build();
     assert_eq!(
         readers_agree(&other_sha256, "another SHA-256").context("every reader refuses")?,
         demo
     );
     assert_eq!(
-        *crate::Decoder::new(Cursor::new(&other_sha256))?
-            .header()
-            .sha256(),
+        *Trailer::read(Cursor::new(&other_sha256))?.sha256(),
         [0xff; 32]
     );
     let mut edited = file_parts.clone();
@@ -78,22 +76,17 @@ fn structure_rules() -> anyhow::Result<()> {
     refused(&trailing, "trailing byte", |error| {
         *error == Error::Corrupt("trailing bytes")
     });
-    let mut edited = file_parts.clone();
+    let mut edited = file_parts;
     edited
         .segments
         .insert(1, segment_header_bytes(0, 0, crc32fast::hash(&[])));
     refused(&edited.build(), "empty segment", is_corrupt);
-    let mut no_models = file[..HEADER_SIZE].to_vec();
-    for segment in &file_parts.segments {
-        write_segment(&mut no_models, segment);
-    }
-    refused(&no_models, "no models block", is_corrupt);
     for (bytes, what) in [
         (&b""[..], "empty"),
         (b"MVDZ", "magic"),
         (b"MVDZ\x03\x00\x00\x00", "v3"),
-        (b"MVDZ\x01\x00\x00\x00", "v1"),
-        (b"MVDZ\x02\x00", "header cut"),
+        (b"MVDZ\x02\x00\x00\x00", "v2"),
+        (b"MVDZ\x01\x00", "header cut"),
         (&file[..HEADER_SIZE], "header only"),
     ] {
         assert!(readers_agree(bytes, what).is_none(), "{what}");
@@ -109,25 +102,19 @@ fn declared_sizes() -> anyhow::Result<()> {
     let mut edited = file_parts.clone();
     let mut segment = segment_header_bytes(u32::try_from(MAX_RAW_LEN)?, 0, 0);
     segment.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0, 0]);
-    edited.header = with_size(&edited.header, MAX_RAW_LEN);
+    edited.trailer = with_size(&edited.trailer, MAX_RAW_LEN);
     edited.segments = vec![segment];
-    refused(&edited.build(), "1 MiB segment in 9 bytes", is_corrupt);
+    refused(&edited.build(), "256 KiB segment in 9 bytes", is_corrupt);
     let mut edited = file_parts.clone();
-    edited.segments[0].resize(SEGMENT_FIELDS_SIZE + usize::try_from(MAX_CODED_LEN)? + 1, 0);
+    edited.segments[0].resize(SEGMENT_FIELDS_SIZE + usize::try_from(MAX_RAW_LEN)? + 1, 0);
     refused(&edited.build(), "coded length", |error| {
         *error == Error::Corrupt("segment size")
     });
     let mut edited = file_parts.clone();
-    edited.header = with_size(&edited.header, 60 << 30);
-    refused(&edited.build(), "60 GB header", is_corrupt);
-    let mut huge_models = file[..HEADER_SIZE].to_vec();
-    huge_models.extend_from_slice(&(256u32 << 20).to_le_bytes());
-    huge_models.extend_from_slice(&[0; 100]);
-    refused(&huge_models, "256 MiB models", |error| {
-        *error == Error::Corrupt("models too large")
-    });
+    edited.trailer = with_size(&edited.trailer, 60 << 30);
+    refused(&edited.build(), "60 GB trailer", is_corrupt);
     let mut past_end = file[..HEADER_SIZE].to_vec();
-    write_models(&mut past_end, &file_parts.models);
+
     past_end.extend_from_slice(&u32::MAX.to_le_bytes());
     past_end.extend_from_slice(&file_parts.segments[0]);
     refused(&past_end, "segment length", is_corrupt);
@@ -174,52 +161,21 @@ fn mutations_agree() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A raw structural model; once built, every table takes 1536 bytes.
-fn wide_model(table_count: u16) -> Vec<u8> {
-    let mut state = 1u32;
-    let mut next_quantized = || {
-        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-        (1 + (state >> 16) % 12) as u8
-    };
-    let mut model = Vec::new();
-    write_usize(&mut model, usize::from(table_count));
-    for context in 0..table_count {
-        model.extend_from_slice(&context.to_le_bytes());
-    }
-    for _ in 0..(usize::from(table_count) + 1) * 256 {
-        model.push(next_quantized());
-    }
-    model
-}
-
 #[test]
-fn large_models_block() -> anyhow::Result<()> {
-    let demo = usercmd_demo();
-    let file = crate::encode(&several_segments(&demo), 1)?;
-    let mut file_parts = parts(&file)?;
-    assert!(!file_parts.models.is_empty());
-    let model = wide_model(800);
-    let raw_models: Vec<(usize, &[u8])> = (0..crate::streams::FIRST_NUMERIC_STREAM)
-        .map(|stream| (stream, &model[..]))
-        .collect();
-    file_parts.models = crate::rans::write_models_block(&raw_models)?.body;
-    let read_models = |max_memory: u64| {
-        crate::rans::read_models_block(&file_parts.models, 1, max_memory).map(|_| ())
-    };
-    // the models: 16 x 801 tables of 1536 bytes, over 16 MiB
-    let max_memory: u64 = 16 << 20;
-    assert_eq!(
-        read_models(max_memory).err(),
-        Some(Error::MemoryLimit("models"))
-    );
-    let error = crate::decode::decode_with_max_memory(&file_parts.build(), 1, max_memory).err();
-    assert_eq!(error, Some(Error::MemoryLimit("models")));
-    let start = Instant::now();
-    read_models(1 << 30)?;
-    assert!(
-        start.elapsed().as_secs_f64() < 10.0,
-        "reading the models took {:?}",
-        start.elapsed()
-    );
+fn broken_range_or_mode_is_refused() -> anyhow::Result<()> {
+    let (_, file) = small_demo_and_file(false)?;
+    let base = parts(&file)?;
+    let mut edited = base.clone();
+    edited.segments[0][SEGMENT_FIELDS_SIZE] = 3;
+    refused(&edited.build(), "mode", is_corrupt);
+    let mut edited = base.clone();
+    edited.segments[0].truncate(SEGMENT_FIELDS_SIZE + 4);
+    refused(&edited.build(), "missing state byte", is_corrupt);
+    let mut edited = base.clone();
+    edited.segments[0].push(0);
+    refused(&edited.build(), "range trailing", is_corrupt);
+    let mut edited = base;
+    edited.segments[0][SEGMENT_FIELDS_SIZE + 1..SEGMENT_FIELDS_SIZE + 5].fill(255);
+    refused(&edited.build(), "invalid initial code", is_corrupt);
     Ok(())
 }

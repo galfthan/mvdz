@@ -2,16 +2,16 @@ use super::common::*;
 use crate::format::{HEADER_SIZE, LEN_FIELD_SIZE, SEGMENT_FIELDS_SIZE, parse_segment_header};
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
-use std::assert_matches;
+
 use std::cell::Cell;
-use std::io::{Cursor, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{Cursor, ErrorKind, Read};
 
 fn check_all_ways(source: &[u8], what: &str) -> anyhow::Result<()> {
     for (how, source) in [
         ("as is", source.to_vec()),
         ("repeated", several_segments(source)),
     ] {
-        let one = crate::encode::encode_any(&source, 1)?;
+        let one = crate::encode(&source, 1)?;
         let back = readers_agree(&one, what).with_context(|| format!("{what} {how}: refused"))?;
         assert!(back == source, "{what} {how}");
     }
@@ -26,14 +26,14 @@ fn a_packet_of_120000_entity_words_round_trips() -> anyhow::Result<()> {
         packet.extend_from_slice(&((511 - index % 511) as u16).to_le_bytes());
     }
     packet.extend_from_slice(&[0, 0]);
-    demo.frame(5, crate::protocol::DEM_ALL, &packet);
+    demo.frame(5, 6, &packet);
     demo.0.extend_from_slice(&synthetic(&[], false));
     let file = crate::encode(&demo.0, 1)?;
     assert_eq!(
         readers_agree(&file, "count limit").context("every reader refuses")?,
         demo.0
     );
-    assert!(unstructured_len(&file)? < packet.len());
+    assert!(stored_len(&file)? < packet.len());
     Ok(())
 }
 
@@ -92,8 +92,7 @@ fn segments_are_read_as_the_input_arrives() -> anyhow::Result<()> {
     let file = crate::encode(&demo, 1)?;
     let file_parts = parts(&file)?;
     let first_segment = file_parts.segments.first().context("a segment")?;
-    let first_segment_end =
-        HEADER_SIZE + 2 * LEN_FIELD_SIZE + file_parts.models.len() + first_segment.len();
+    let first_segment_end = HEADER_SIZE + LEN_FIELD_SIZE + first_segment.len();
     for max_threads in [1, 3] {
         let mid_len_field = first_segment_end + 1;
         let arrived_len = Cell::new(mid_len_field);
@@ -164,33 +163,6 @@ fn sequential_reader_threads_agree() -> anyhow::Result<()> {
 }
 
 #[test]
-fn unused_model_is_ignored() -> anyhow::Result<()> {
-    let demo = several_segments(&synthetic(&[], false));
-    let file = crate::encode(&demo, 1)?;
-    let mut file_parts = parts(&file)?;
-    let mut models = models_parts(&file_parts.models)?;
-    anyhow::ensure!(
-        (models.entries.iter()).all(|entry| entry.stream != crate::streams::USERCMD),
-        "the demo has no usercmd blocks"
-    );
-    let structural = (models.entries.iter())
-        .find(|entry| crate::streams::is_structural(entry.stream))
-        .context("a structural stream's model")?
-        .clone();
-    models.entries.push(ModelEntry {
-        stream: crate::streams::USERCMD,
-        ..structural
-    });
-    models.entries.sort_by_key(|entry| entry.stream);
-    file_parts.models = models.build();
-    let with_unused = file_parts.build();
-    assert!(with_unused.len() > file.len());
-    let decoded = readers_agree(&with_unused, "unused model").context("a reader refuses it")?;
-    assert!(decoded == demo);
-    Ok(())
-}
-
-#[test]
 fn empty_and_tiny_inputs() -> anyhow::Result<()> {
     let mut rng = Rng(7);
     let random: Vec<u8> = Vec::from_fn(10_000, |_| rng.next() as u8);
@@ -205,8 +177,6 @@ fn empty_and_tiny_inputs() -> anyhow::Result<()> {
         &text,
     ];
     for source in inputs {
-        let refusal = crate::encode(source, 1).err();
-        assert_matches!(refusal, Some(crate::Error::NotMvd(_)), "{refusal:?}");
         check_all_ways(source, &format!("{source:?}"))?;
     }
     Ok(())
@@ -227,11 +197,6 @@ fn non_mvd_input_streams() -> anyhow::Result<()> {
         inputs.push(first_frame_cut_short);
     }
     for (index, source) in inputs.iter().enumerate() {
-        if crate::encode::check_demo(source).is_err() {
-            let refusal = crate::encode(source, 1);
-            assert_matches!(refusal, Err(crate::Error::NotMvd(_)), "input {index}");
-            continue;
-        }
         for source in [source.clone(), several_segments(source)] {
             let file = crate::encode(&source, 1)?;
             assert!(
@@ -245,7 +210,7 @@ fn non_mvd_input_streams() -> anyhow::Result<()> {
 }
 
 #[test]
-fn framed_demo_as_all_tail_round_trips() -> anyhow::Result<()> {
+fn framed_demo_as_stored_round_trips() -> anyhow::Result<()> {
     let demos = [
         ("synthetic", synthetic(&[(1, "{\"a\":"), (0, "1}")], false)),
         ("usercmd", usercmd_demo()),
@@ -255,15 +220,6 @@ fn framed_demo_as_all_tail_round_trips() -> anyhow::Result<()> {
             ("as is", demo.clone()),
             ("repeated", several_segments(&demo)),
         ] {
-            let file = all_tail(&source)?;
-            assert_eq!(
-                unstructured_len(&file)?,
-                source.len(),
-                "{what} {how}: every byte in the tail"
-            );
-            let back =
-                readers_agree(&file, what).with_context(|| format!("{what} {how}: refused"))?;
-            assert!(back == source, "{what} {how}");
             let stored = readers_agree(&all_stored(&source), what)
                 .with_context(|| format!("{what} {how}: stored, refused"))?;
             assert!(stored == source, "{what} {how}: stored");
@@ -272,7 +228,7 @@ fn framed_demo_as_all_tail_round_trips() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// No rule bounds a segment's coded length from below by its raw length.
+/// Highly compressible payloads still have bounded output.
 #[test]
 fn nop_flood_round_trips() -> anyhow::Result<()> {
     let mut demo = Demo(Vec::new());
@@ -298,7 +254,7 @@ fn segments_are_capped() -> anyhow::Result<()> {
         ("unframed", unframed, 3),
         ("oversized frame", oversized.0, 2),
     ] {
-        let file = crate::encode::encode_any(&source, 1)?;
+        let file = crate::encode(&source, 1)?;
         let file_segments = parts(&file)?.segments;
         let count = file_segments.len();
         assert!(count >= segments, "{what}: {count} segments");
@@ -321,7 +277,7 @@ fn segments_are_capped() -> anyhow::Result<()> {
 fn edited_demos_round_trip() -> anyhow::Result<()> {
     let base = duel().unwrap_or_else(|| synthetic(&[(1, "{\"a\":"), (0, "1}")], false));
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut refused = 0;
+
     for case in 0..30 {
         let mut demo = base.clone();
         for _ in 0..=rng.below(4) {
@@ -346,16 +302,10 @@ fn edited_demos_round_trip() -> anyhow::Result<()> {
                 _ => demo.truncate(start),
             }
         }
-        if crate::encode::check_demo(&demo).is_err() {
-            refused += 1;
-            continue;
-        }
         let file = crate::encode(&demo, 1)?;
         assert!(crate::decode(&file, 1)? == demo, "case {case}");
         assert!(crate::decode(&file, 2)? == demo, "case {case}, 2 threads");
     }
-    // only cuts into the first frame make a non-demo
-    assert!(refused <= 6, "{refused} of 30 refused");
     Ok(())
 }
 
@@ -383,12 +333,6 @@ fn constructed_demos() -> anyhow::Result<()> {
             .context("a file name")?
             .to_string_lossy()
             .to_string();
-        if crate::encode::check_demo(&source).is_err() {
-            assert_matches!(crate::encode(&source, 1), Err(crate::Error::NotMvd(_)));
-            let file = crate::encode::encode_any(&source, 1)?;
-            assert!(crate::decode(&file, 2)? == source, "{name}");
-            continue;
-        }
         let file = crate::encode(&source, 1)?;
         assert!(crate::decode(&file, 2)? == source, "{name}");
         assert!(crate::decode(&file, 1)? == source, "{name}, 1 thread");
@@ -406,12 +350,6 @@ impl Read for SlowInput<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let len = buffer.len().min(self.read_len);
         self.demo.read(&mut buffer[..len])
-    }
-}
-
-impl Seek for SlowInput<'_> {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.demo.seek(position)
     }
 }
 
@@ -446,50 +384,40 @@ fn deterministic_output() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Pass 2 reads other bytes than pass 1 counted.
 #[test]
-fn input_that_changes_between_the_passes_is_refused() {
-    struct ChangingInput {
-        passes: [Cursor<Vec<u8>>; 2],
-        pass: usize,
-    }
-    impl Read for ChangingInput {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            self.passes[self.pass].read(buffer)
+fn input_failure_cannot_leave_a_valid_file() -> anyhow::Result<()> {
+    struct Failure;
+    impl Read for Failure {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(ErrorKind::InvalidData.into())
         }
     }
-    impl Seek for ChangingInput {
-        fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
-            self.pass = 1;
-            Ok(0)
-        }
-    }
-    let demo = synthetic(&[], false);
-    let mut changed = demo.clone();
-    changed[demo.len() / 2] ^= 1;
-    let input = ChangingInput {
-        passes: [Cursor::new(demo), Cursor::new(changed)],
-        pass: 0,
-    };
+    let demo = several_segments(&synthetic(&[], false));
+    let mut file = Vec::new();
     assert_eq!(
-        crate::Encoder::new().encode(input, std::io::sink()),
-        Err(crate::Error::Io(std::io::ErrorKind::InvalidData))
+        crate::Encoder::new()
+            .max_threads(1)
+            .encode(demo.as_slice().chain(Failure), &mut file),
+        Err(crate::Error::Io(ErrorKind::InvalidData))
     );
+    assert!(file.len() > HEADER_SIZE);
+    let mut decoder = crate::Decoder::new(file.as_slice())?;
+    assert!(std::io::copy(&mut decoder, &mut std::io::sink()).is_err());
+    assert!(crate::decode(&file, 2).is_err());
+    Ok(())
 }
 
-/// A server data message in the second segment changes the protocol, so the segments after
-/// it, walked in parallel from the protocol before, are walked again (`Encoder::count`).
 #[test]
 fn protocol_change_mid_demo() -> anyhow::Result<()> {
     let small = synthetic(&[(0, "{}")], false);
-    let copies = 3 * crate::segment::SEGMENT_TARGET_LEN / (2 * small.len());
+    let copies = 3 * crate::format::MAX_RAW_LEN as usize / (2 * small.len());
     let mut demo = Demo(small.repeat(copies));
     let server_data = message(
-        crate::protocol::SVC_SERVER_DATA,
+        11,
         &[
             b"MVD1",
-            &(1u32 << 30).to_le_bytes(),
-            &crate::protocol::PROTOCOL_VERSION.to_le_bytes(),
+            &(1u32 << 0).to_le_bytes(),
+            &28u32.to_le_bytes(),
             &1u32.to_le_bytes(),
             &c_string("qw"),
             &0u32.to_le_bytes(),
@@ -509,21 +437,18 @@ fn protocol_change_mid_demo() -> anyhow::Result<()> {
 }
 
 #[test]
-fn models_block() -> anyhow::Result<()> {
-    let source = usercmd_demo();
-    let has_models = |file: &[u8]| anyhow::Ok(!parts(file)?.models.is_empty());
-    let segmented = crate::encode(&several_segments(&source), 1)?;
-    assert!(parts(&segmented)?.segments.len() > 2);
-    assert!(has_models(&segmented)?, "models");
-    assert!(
-        readers_agree(&segmented, "tables").context("every reader refuses")?
-            == several_segments(&source)
-    );
-    let one = crate::encode(&source, 1)?;
-    assert_eq!(parts(&one)?.segments.len(), 1);
-    assert!(
-        has_models(&one)?,
-        "a file of one segment has its models there too"
-    );
+fn segments_have_independent_models() -> anyhow::Result<()> {
+    let demo = usercmd_demo();
+    let source = several_segments(&demo);
+    let file = crate::encode(&source, 3)?;
+    let parts = parts(&file)?;
+    assert!(parts.segments.len() > 2);
+    let mut position = 0;
+    for segment in &parts.segments {
+        let raw = crate::segment::decode(segment)?;
+        assert_eq!(raw, source[position..position + raw.len()]);
+        position += raw.len();
+    }
+    assert_eq!(position, source.len());
     Ok(())
 }

@@ -7,8 +7,8 @@ SANITIZERS = -g -fsanitize=address,undefined -fno-sanitize-recover=all
 endif
 FUZZ_SECS ?= 60
 
-LIBRARY = mvdz.h mvdz.c error.c fields.c math.c streams.c format.c protocol.c numeric.c \
-	crc32.c rans.c lz.c segment.c walker.c decode.c
+LIBRARY = mvdz.h mvdz.c error.c fields.c math.c format.c crc32.c range.c walker.c segment.c \
+	decode.c
 FORMATTED = $(LIBRARY) tests/*.c fuzz/*.c bench/*.c
 
 # The library is one compiler call.

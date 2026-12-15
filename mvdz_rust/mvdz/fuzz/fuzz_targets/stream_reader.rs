@@ -20,7 +20,7 @@ struct Stalling<'a> {
 }
 impl Read for Stalling<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        const HEADER_SIZE: usize = 60;
+        const HEADER_SIZE: usize = 8;
         if self.is_stalled {
             self.is_stalled = false;
             return Err(ErrorKind::WouldBlock.into());

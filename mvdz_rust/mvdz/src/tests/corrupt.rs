@@ -26,9 +26,8 @@ fn garbage_never_panics() {
     for case in 0..3000 {
         let len = rng.below(400);
         let mut file: Vec<u8> = Vec::from_fn(len, |_| rng.next() as u8);
-        if case % 2 == 0 && file.len() >= 6 {
-            file[..4].copy_from_slice(b"MVDZ");
-            file[4] = 1;
+        if case % 2 == 0 && file.len() >= 8 {
+            file[..8].copy_from_slice(crate::format::HEADER);
         }
         no_panic(&file);
         readers_agree(&file, "garbage");

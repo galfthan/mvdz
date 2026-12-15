@@ -36,7 +36,7 @@ int main(int argument_count, char **arguments) {
         fclose(input);
         return 1;
     }
-    mvdz_error error = mvdz_decode(read_file, input, write_segment, output, 0);
+    mvdz_error error = mvdz_decode(read_file, input, write_segment, output);
     bool is_read = ferror(input) == 0;
     fclose(input);
     bool is_closed = fclose(output) == 0;

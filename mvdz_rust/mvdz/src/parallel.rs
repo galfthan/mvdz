@@ -1,7 +1,7 @@
+use crate::error::Result;
 use std::num::NonZeroUsize;
-use std::sync::{Mutex, PoisonError};
 
-pub(crate) const HAS_THREADS: bool = !cfg!(target_family = "wasm");
+const HAS_THREADS: bool = !cfg!(target_family = "wasm");
 
 pub(crate) fn thread_count(max_threads: u8) -> usize {
     let available = if HAS_THREADS {
@@ -16,47 +16,28 @@ pub(crate) fn thread_count(max_threads: u8) -> usize {
 }
 
 /// Results in item order.
-pub(crate) fn parallel_map<I, T, F>(threads: usize, items: I, job: F) -> Vec<T>
-where
-    I: IntoIterator,
-    I::IntoIter: ExactSizeIterator + Send,
-    I::Item: Send,
-    T: Send,
-    F: Fn(I::Item) -> T + Sync,
-{
-    let items = items.into_iter();
-    let count = items.len();
-    if threads <= 1 || count <= 1 || !HAS_THREADS {
-        return items.map(job).collect();
+pub(crate) fn parallel_map<I: Send, T: Send>(
+    items: Vec<I>,
+    job: impl Fn(I) -> Result<T> + Sync,
+) -> Vec<Result<T>> {
+    if items.len() <= 1 || !HAS_THREADS {
+        return items.into_iter().map(job).collect();
     }
-    let next = Mutex::new(items.enumerate());
-    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(count))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut results = Vec::new();
-                    loop {
-                        let Some((index, item)) =
-                            next.lock().unwrap_or_else(PoisonError::into_inner).next()
-                        else {
-                            break results;
-                        };
-                        results.push((index, job(item)));
-                    }
-                })
-            })
+    std::thread::scope(|scope| {
+        let job = &job;
+        let workers: Vec<_> = items
+            .into_iter()
+            .map(|item| std::thread::Builder::new().spawn_scoped(scope, move || job(item)))
             .collect();
         workers
             .into_iter()
-            .flat_map(|worker| {
-                worker
+            .map(|worker| {
+                worker?
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             })
             .collect()
-    });
-    done.sort_unstable_by_key(|&(index, _)| index);
-    done.into_iter().map(|(_, value)| value).collect()
+    })
 }
 
 #[cfg(test)]
@@ -72,7 +53,10 @@ mod tests {
 
     #[test]
     fn parallel_map_order() {
-        let doubled = super::parallel_map(3, 0..100, |index| index * 2);
-        assert_eq!(doubled, (0..100).map(|index| index * 2).collect::<Vec<_>>());
+        let doubled = super::parallel_map(vec![0, 1, 2, 3], |index| Ok(index * 2));
+        assert_eq!(
+            doubled,
+            (0..4).map(|index| Ok(index * 2)).collect::<Vec<_>>()
+        );
     }
 }

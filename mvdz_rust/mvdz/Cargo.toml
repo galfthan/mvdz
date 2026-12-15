@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Lossless, format-aware compression of QuakeWorld MVD demos"
 documentation = "https://github.com/galfthan/mvdz"
 readme = "../../README.md"
-keywords = ["quakeworld", "mvd", "demo", "compression", "rans"]
+keywords = ["quakeworld", "mvd", "demo", "compression", "range-coding"]
 categories = ["compression", "game-development"]
 exclude = ["/fuzz"]
 

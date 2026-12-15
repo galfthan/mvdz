@@ -3,10 +3,8 @@ package mvdz
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -63,10 +61,11 @@ func TestVectors(test *testing.T) {
 // A failing file delivers the segments that passed their checks, then the
 // same error on every Read.
 func TestReaderErrorIsSticky(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "hostile-segment-crc.mvdz"))
+	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "usercmd.normal.segments.mvdz"))
 	if err != nil {
 		test.Fatal(err)
 	}
+	file[len(file)-trailerSize+20] ^= 1 // the demo CRC-32
 	reader, err := NewReader(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
@@ -78,45 +77,12 @@ func TestReaderErrorIsSticky(test *testing.T) {
 	}
 }
 
-// Collecting the whole demo stops at the limit.
-func TestDecodeMemoryLimit(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "float-mvd1.normal.mvdz"))
-	if err != nil {
-		test.Fatal(err)
-	}
-	demo, err := decode(file)
-	if err != nil {
-		test.Fatal(err)
-	}
-	size := int64(len(demo))
-	if _, err := decodeWithMaxMemory(file, size); err != nil {
-		test.Errorf("at the limit: %v", err)
-	}
-	_, err = decodeWithMaxMemory(file, size-1)
-	if !errors.Is(err, ErrMemoryLimit) || err.Error() != "mvdz: memory limit: demo size" {
-		test.Errorf("a byte over the limit: got %v", err)
-	}
-}
-
 func TestSegmentsInFlight(test *testing.T) {
-	const (
-		baseMemory    = 12 << 20
-		segmentMemory = 2 << 20
-		threads       = 4
-	)
-	for maxMemory, expected := range map[int64]int{
-		0:                              threads * batchPerThread,
-		1:                              1,
-		baseMemory + segmentMemory:     1,
-		baseMemory + 3*segmentMemory:   3,
-		baseMemory + 100*segmentMemory: threads * batchPerThread,
-	} {
-		if count := segmentsInFlight(maxMemory, threads, baseMemory, segmentMemory); count != expected {
+	const threads = 4
+	for maxMemory, expected := range map[int64]int{0: threads, 1: 1, 24 << 20: 3, 1 << 40: threads} {
+		if count := segmentsInFlight(maxMemory, threads); count != expected {
 			test.Errorf("%d bytes: got %d, want %d", maxMemory, count, expected)
 		}
-	}
-	if count := segmentsInFlight(0, 1, baseMemory, segmentMemory); count != 1 {
-		test.Errorf("one thread: got %d, want 1", count)
 	}
 }
 
@@ -157,85 +123,76 @@ func FuzzDecode(fuzzer *testing.F) {
 	})
 }
 
-func TestHeader(test *testing.T) {
+func TestReadTrailer(test *testing.T) {
 	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "float-mvd1.normal.mvdz"))
 	if err != nil {
 		test.Fatal(err)
 	}
-	reader, err := NewReader(bytes.NewReader(file))
+	trailer, err := ReadTrailer(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
 	}
-	header := reader.Header()
 	const expectedSHA256 = "987a33fe15b8a28516d14d408bb65e93c2560929d6324187be4a13aeadd2cdcf"
-	if header.Size != 8435 || hex.EncodeToString(header.SHA256[:]) != expectedSHA256 {
-		test.Errorf("got size %d and SHA-256 %x", header.Size, header.SHA256)
+	if trailer.Size != 8435 || hex.EncodeToString(trailer.SHA256[:]) != expectedSHA256 {
+		test.Errorf("got size %d and SHA-256 %x", trailer.Size, trailer.SHA256)
+	}
+	empty, err := encode(nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := ReadTrailer(bytes.NewReader(empty[:len(empty)-1])); !errors.Is(err, ErrCorrupt) {
+		test.Errorf("a trailer over the header: got %v", err)
 	}
 }
 
-// The header's milliseconds as a Duration; more than a Duration holds is the largest.
-func TestHeaderDuration(test *testing.T) {
+// The trailer's milliseconds as a Duration; more than a Duration holds is the largest.
+func TestTrailerDuration(test *testing.T) {
 	cases := map[uint64]time.Duration{
 		0:              0,
 		1500:           1500 * time.Millisecond,
 		math.MaxUint64: math.MaxInt64,
 	}
 	for durationMs, expected := range cases {
-		block := appendHeader(nil, Header{})
-		binary.LittleEndian.PutUint64(block[16:], durationMs)
-		header, err := parseHeader(block)
-		if err != nil || header.Duration != expected {
-			test.Errorf("%d ms: got %v and %v, want %v", durationMs, header.Duration, err, expected)
+		block := appendTrailer(nil, 0, durationMs, 0, make([]byte, sha256.Size))
+		trailer, err := parseTrailer(block)
+		if err != nil || trailer.Duration != expected {
+			test.Errorf("%d ms: got %v and %v, want %v", durationMs, trailer.Duration, err, expected)
 		}
 	}
 }
 
-func TestNotMVDZ(test *testing.T) {
-	for _, file := range []string{"", "MVD", "MVDX\x02\x00\x00\x00", "\x1f\x8b\x08\x00"} {
-		if _, err := decode([]byte(file)); !errors.Is(err, ErrNotMVDZ) {
-			test.Errorf("%q: got %v, want %v", file, err, ErrNotMVDZ)
+func TestHeader(test *testing.T) {
+	for file, expected := range map[string]error{
+		"":                     ErrNotMVDZ,
+		"MVD":                  ErrNotMVDZ,
+		"MVDX\x01\x00\x00\x00": ErrNotMVDZ,
+		"\x1f\x8b\x08\x00":     ErrNotMVDZ,
+		"MVDZ\x01\x00":         ErrCorrupt,
+		"MVDZ\x02\x00\x00\x00": ErrUnsupportedVersion,
+		"MVDZ\x01\x00\x00\x00": ErrCorrupt,
+	} {
+		if _, err := decode([]byte(file)); !errors.Is(err, expected) {
+			test.Errorf("%q: got %v, want %v", file, err, expected)
 		}
 	}
 }
 
-// decode is a whole file to the demo it holds, of at most the default limit.
+// decode is a whole file to the demo it holds.
 func decode(file []byte) ([]byte, error) {
-	return decodeWithMaxMemory(file, defaultMaxMemory)
-}
-
-// encode is a whole demo to the file that holds it.
-func encode(demo []byte) ([]byte, error) {
-	return Encoder{}.encodeBytes(demo)
-}
-
-func (encoder Encoder) encodeBytes(demo []byte) ([]byte, error) {
-	var file bytes.Buffer
-	if err := encoder.Encode(&file, bytes.NewReader(demo)); err != nil {
-		return nil, err
-	}
-	return file.Bytes(), nil
-}
-
-// encodeAny skips the input check.
-func encodeAny(demo []byte) ([]byte, error) {
-	return Encoder{isInputUnchecked: true}.encodeBytes(demo)
-}
-
-func decodeWithMaxMemory(file []byte, maxMemory int64) ([]byte, error) {
 	reader, err := NewReader(bytes.NewReader(file))
 	if err != nil {
 		return nil, err
 	}
-	reader.MaxMemory = maxMemory
-	// one byte past the limit tells a demo over it from one that fits
-	demo, err := io.ReadAll(io.LimitReader(reader, maxMemory+1))
-	if err != nil {
+	return io.ReadAll(reader)
+}
+
+// encode is a whole demo to the file that holds it.
+func encode(demo []byte) ([]byte, error) {
+	var file bytes.Buffer
+	if err := (Encoder{}).Encode(&file, bytes.NewReader(demo)); err != nil {
 		return nil, err
 	}
-	if int64(len(demo)) > maxMemory {
-		return nil, fmt.Errorf("%w: demo size", ErrMemoryLimit)
-	}
-	return demo, nil
+	return file.Bytes(), nil
 }
 
 func readVectors(test testing.TB) []testVector {

@@ -1,4 +1,4 @@
-//! mvdz: lossless compression of `QuakeWorld` MVD demos (FORMAT.md).
+//! mvdz: lossless compression of `QuakeWorld` MVD demos (`FORMAT.md`).
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,15 +17,12 @@ mod encode;
 mod error;
 mod fields;
 mod format;
-mod lz;
 mod math;
 mod memory;
-mod numeric;
 mod parallel;
 mod protocol;
-mod rans;
+mod range;
 mod segment;
-mod streams;
 mod walker;
 
 #[cfg(test)]
@@ -39,7 +36,7 @@ pub(crate) use decode::decode;
 #[cfg(test)]
 pub(crate) use encode::encode;
 pub use error::{Error, Result};
-pub use format::Header;
+pub use format::Trailer;
 
 #[cfg(feature = "fuzz")]
 #[doc(hidden)]

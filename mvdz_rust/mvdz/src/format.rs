@@ -1,31 +1,39 @@
-//! The MVDZ container (FORMAT.md 2) and the layout rules every reader applies.
+//! The container (`FORMAT.md` 2).
 
 use crate::error::{Error, Result, corrupt};
 use crate::fields::{read_array, read_u32, read_u64, write_u32, write_usize};
+use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
-pub(crate) const MAGIC: &[u8; 4] = b"MVDZ";
-pub(crate) const FORMAT_VERSION: u32 = 1;
-pub(crate) const HEADER_SIZE: usize = 60;
+pub(crate) const HEADER: &[u8; 8] = b"MVDZ\x01\0\0\0";
+pub(crate) const HEADER_SIZE: usize = HEADER.len();
 pub(crate) const LEN_FIELD_SIZE: usize = 4;
-pub(crate) const SEGMENT_FIELDS_SIZE: usize = 4 + 4 + 4;
+pub(crate) const SEGMENT_FIELDS_SIZE: usize = 12;
+pub(crate) const MAX_RAW_LEN: u64 = 1 << 18;
+pub(crate) const TRAILER_SIZE: usize = 56;
 
-pub(crate) const MAX_RAW_LEN: u64 = 1 << 20;
-/// Twice [`MAX_RAW_LEN`]: far above any segment the encoder writes.
-pub(crate) const MAX_CODED_LEN: u64 = 2 << 20;
-pub(crate) const MAX_MODELS_LEN: u64 = 1 << 22;
-/// Of the models before they are coded, the meta model included.
-pub(crate) const MAX_MODELS_RAW_LEN: u64 = 1 << 22;
+pub(crate) fn check_header(bytes: &[u8]) -> Result<()> {
+    if !bytes.starts_with(b"MVDZ") {
+        return Err(Error::NotMvdz);
+    }
+    if bytes.len() != HEADER_SIZE {
+        return corrupt("truncated header");
+    }
+    if bytes != HEADER {
+        return Err(Error::UnsupportedVersion);
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Header {
+pub struct Trailer {
     size: u64,
     duration_ms: u64,
     crc32: u32,
     sha256: [u8; 32],
 }
 
-impl Header {
+impl Trailer {
     pub(crate) fn new(size: u64, duration_ms: u64, crc32: u32, sha256: [u8; 32]) -> Self {
         Self {
             size,
@@ -51,46 +59,44 @@ impl Header {
     pub fn sha256(&self) -> &[u8; 32] {
         &self.sha256
     }
-}
 
-pub(crate) fn header_bytes(header: &Header) -> [u8; HEADER_SIZE] {
-    let mut bytes = [0u8; HEADER_SIZE];
-    bytes[..4].copy_from_slice(MAGIC);
-    bytes[4..8].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
-    bytes[8..16].copy_from_slice(&header.size.to_le_bytes());
-    bytes[16..24].copy_from_slice(&header.duration_ms.to_le_bytes());
-    bytes[24..28].copy_from_slice(&header.crc32.to_le_bytes());
-    bytes[28..].copy_from_slice(&header.sha256);
-    bytes
-}
-
-pub(crate) fn parse_header(bytes: &[u8]) -> Result<Header> {
-    let mut rest = bytes;
-    if read_array(&mut rest) != Some(MAGIC) {
-        return Err(Error::NotMvdz);
+    /// Reads the metadata without checking the segments.
+    ///
+    /// # Errors
+    /// Returns an error on a bad header or trailer or an I/O failure.
+    pub fn read(mut input: impl Read + Seek) -> Result<Self> {
+        let mut header = [0; HEADER_SIZE];
+        input.read_exact(&mut header)?;
+        check_header(&header)?;
+        if input.seek(SeekFrom::End(-56))? < HEADER_SIZE as u64 {
+            return corrupt("truncated trailer");
+        }
+        let mut bytes = [0; TRAILER_SIZE];
+        input.read_exact(&mut bytes)?;
+        parse_trailer(&bytes)
     }
-    if read_u32(&mut rest).is_some_and(|version| version != FORMAT_VERSION) {
-        return Err(Error::UnsupportedVersion);
+
+    pub(crate) fn bytes(&self) -> [u8; TRAILER_SIZE] {
+        let mut bytes = [0; TRAILER_SIZE];
+        bytes[4..12].copy_from_slice(&self.size.to_le_bytes());
+        bytes[12..20].copy_from_slice(&self.duration_ms.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.crc32.to_le_bytes());
+        bytes[24..].copy_from_slice(&self.sha256);
+        bytes
     }
-    let (Some(size), Some(duration_ms), Some(crc32), Some(sha256)) = (
-        read_u64(&mut rest),
-        read_u64(&mut rest),
-        read_u32(&mut rest),
-        read_array::<32>(&mut rest),
-    ) else {
-        return corrupt("truncated header");
-    };
-    Ok(Header {
-        size,
-        duration_ms,
-        crc32,
-        sha256: *sha256,
-    })
 }
 
-pub(crate) fn write_models(out: &mut Vec<u8>, body: &[u8]) {
-    write_usize(out, body.len());
-    out.extend_from_slice(body);
+pub(crate) fn parse_trailer(mut bytes: &[u8]) -> Result<Trailer> {
+    let error = Error::Corrupt("trailer");
+    if read_u32(&mut bytes) != Some(0) {
+        return Err(error);
+    }
+    Ok(Trailer::new(
+        read_u64(&mut bytes).ok_or(error)?,
+        read_u64(&mut bytes).ok_or(error)?,
+        read_u32(&mut bytes).ok_or(error)?,
+        *read_array(&mut bytes).ok_or(error)?,
+    ))
 }
 
 pub(crate) fn write_segment(out: &mut Vec<u8>, body: &[u8]) {
@@ -123,7 +129,7 @@ pub(crate) fn segment_header_bytes(raw_len: u32, duration_ms: u32, crc32: u32) -
 }
 
 pub(crate) fn check_coded_len(coded_len: u64) -> Result<()> {
-    if coded_len > MAX_CODED_LEN {
+    if coded_len > MAX_RAW_LEN {
         return corrupt("segment size");
     }
     Ok(())
@@ -143,34 +149,4 @@ pub(crate) fn parse_segment_header(body: &[u8]) -> Result<SegmentHeader> {
         return corrupt("segment too large");
     }
     Ok(SegmentHeader { raw_len, crc32 })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pretty_assertions::assert_eq;
-
-    #[test]
-    fn header_round_trip() -> anyhow::Result<()> {
-        let header = Header {
-            size: 0x0102_0304_0506,
-            duration_ms: 1_234_567,
-            crc32: 0xdead_beef,
-            sha256: [7; 32],
-        };
-        let bytes = header_bytes(&header);
-        assert_eq!(bytes.len(), HEADER_SIZE);
-        assert_eq!(parse_header(&bytes)?, header);
-        assert_eq!(parse_header(b"MVD"), Err(Error::NotMvdz));
-        assert_eq!(parse_header(b"XXXX\x02\0\0\0"), Err(Error::NotMvdz));
-        assert_eq!(
-            parse_header(b"MVDZ\x02\0\0\0"),
-            Err(Error::UnsupportedVersion)
-        );
-        assert_eq!(
-            parse_header(&bytes[..HEADER_SIZE - 1]),
-            Err(Error::Corrupt("truncated header"))
-        );
-        Ok(())
-    }
 }

@@ -1,5 +1,7 @@
 # Benchmarks
 
+The figures below are for the previous format (1.0.0-rc.4), not the current FORMAT.md.
+
 mvdz against 1.0.0-rc.4 (commit 0bc8817) and general-purpose
 compressors, with the Rust tool; then the Rust, Go and C implementations side by side.
 

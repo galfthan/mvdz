@@ -1,4 +1,4 @@
-//! Usage: sweep files... (each must round-trip through both decoders)
+//! Usage: sweep files... (each must round-trip)
 use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -34,9 +34,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     println!(
-        "files {}  raw {raw} bytes  round trips {}  failed files {failed_files}",
-        paths.len(),
-        paths.len() * 2
+        "files {}  raw {raw} bytes  failed files {failed_files}",
+        paths.len()
     );
     Ok(())
 }
@@ -49,12 +48,12 @@ fn check(path: &str) -> anyhow::Result<(usize, Vec<&'static str>)> {
         .max_threads(1)
         .encode(std::io::Cursor::new(&source), &mut file)?;
     let mut demo = Vec::new();
-    let is_sequential_ok = mvdz::Decoder::new(std::io::Cursor::new(&file))
+    let is_ok = mvdz::Decoder::new(std::io::Cursor::new(&file))
         .and_then(|mut decoder| Ok(decoder.read_to_end(&mut demo)?))
         .is_ok_and(|_| Sha256::digest(&demo) == want);
     let mut fails = Vec::new();
-    if !is_sequential_ok {
-        fails.push("sequential reader");
+    if !is_ok {
+        fails.push("decoder");
     }
     Ok((source.len(), fails))
 }

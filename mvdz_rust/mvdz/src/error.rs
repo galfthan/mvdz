@@ -6,7 +6,6 @@ pub enum Error {
     Internal(&'static str),
     Io(std::io::ErrorKind),
     MemoryLimit(&'static str),
-    NotMvd(&'static str),
     NotMvdz,
     UnsupportedVersion,
 }
@@ -15,11 +14,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Corrupt(message) => write!(formatter, "corrupt: {message}"),
-            Self::DemoTooLarge => write!(formatter, "demo too large: more than 65536 segments"),
+            Self::DemoTooLarge => write!(formatter, "demo too large: size or duration overflow"),
             Self::Internal(message) => write!(formatter, "internal: {message}"),
             Self::Io(kind) => write!(formatter, "i/o: {kind}"),
             Self::MemoryLimit(message) => write!(formatter, "memory limit: {message}"),
-            Self::NotMvd(message) => write!(formatter, "not an MVD demo: {message}"),
             Self::NotMvdz => write!(formatter, "not an MVDZ file"),
             Self::UnsupportedVersion => write!(formatter, "unsupported MVDZ version"),
         }

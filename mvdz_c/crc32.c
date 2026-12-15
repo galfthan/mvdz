@@ -1,5 +1,3 @@
-static uint32_t multiply_polynomials(uint32_t left, uint32_t right);
-
 /* CRC-32 as in zlib, FORMAT.md 1; crc is 0 for the first block. Slicing-by-8:
  * tables[slice][byte] is the CRC-32 of the byte followed by slice zero bytes. */
 static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
@@ -330,30 +328,4 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
         crc = tables[0][(crc ^ data[index]) & 0xff] ^ crc >> 8;
     }
     return ~crc;
-}
-
-/* crc32_combine is the CRC-32 of a block followed by next_len bytes with the CRC-32
- * next_crc, FORMAT.md 9.6: crc times x^(8 * next_len), plus next_crc (zlib). */
-static uint32_t crc32_combine(uint32_t crc, uint32_t next_crc, uint64_t next_len) {
-    uint32_t power = UINT32_C(1) << 23; /* x^8: the term x^n is bit 31 - n */
-    uint32_t shift = UINT32_C(1) << 31; /* 1 */
-    for (; next_len != 0; next_len >>= 1) {
-        if ((next_len & 1) != 0) {
-            shift = multiply_polynomials(power, shift);
-        }
-        power = multiply_polynomials(power, power);
-    }
-    return multiply_polynomials(shift, crc) ^ next_crc;
-}
-
-/* The product modulo the CRC-32 polynomial, bits reflected. */
-static uint32_t multiply_polynomials(uint32_t left, uint32_t right) {
-    uint32_t product = 0;
-    for (uint32_t term = UINT32_C(1) << 31; term != 0; term >>= 1) {
-        if ((left & term) != 0) {
-            product ^= right;
-        }
-        right = (right & 1) != 0 ? right >> 1 ^ UINT32_C(0xEDB88320) : right >> 1;
-    }
-    return product;
 }

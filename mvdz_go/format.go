@@ -1,81 +1,109 @@
 package mvdz
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"hash/crc32"
+	"io"
 	"math"
 	"time"
 )
 
-// Header describes the original demo.
-type Header struct {
-	// Size is negative for a file that declares 2^63 bytes or more; such a
-	// file does not decode.
-	Size     int64
+// Trailer describes the demo, FORMAT.md 2.
+type Trailer struct {
+	Size     uint64
 	Duration time.Duration // whole milliseconds; the largest Duration for a longer one
 	CRC32    uint32
 	SHA256   [sha256.Size]byte // a claim of the encoder: not checked by decoding
 }
 
 const (
-	magic             = "MVDZ"
-	formatVersion     = 1
-	headerSize        = 60
+	header            = "MVDZ\x01\x00\x00\x00"
+	headerSize        = len(header)
+	lenFieldSize      = 4
 	segmentFieldsSize = 4 + 4 + 4
-
-	maxRawLen    = 1 << 20
-	maxCodedLen  = 1 << 21
-	maxModelsLen = 1 << 22
-	// Of the models before they are coded, the meta model included.
-	maxModelsRawLen = 1 << 22
+	maxRawLen         = 1 << 18
+	trailerSize       = 56
 )
 
-// FORMAT.md 2.1
-func parseHeader(block []byte) (Header, error) {
-	if len(block) < len(magic) || string(block[:len(magic)]) != magic {
-		return Header{}, ErrNotMVDZ
+// ReadTrailer reads the metadata at the end of a file without checking the
+// segments.
+func ReadTrailer(input io.ReadSeeker) (Trailer, error) {
+	block := make([]byte, headerSize)
+	if err := readFull(input, block); err != nil {
+		return Trailer{}, err
 	}
-	if len(block) >= 8 && binary.LittleEndian.Uint32(block[4:]) != formatVersion {
-		return Header{}, ErrUnsupportedVersion
+	if err := checkHeader(block); err != nil {
+		return Trailer{}, err
 	}
-	if len(block) < headerSize {
-		return Header{}, corrupt("truncated header")
+	position, err := input.Seek(-trailerSize, io.SeekEnd)
+	if err != nil {
+		return Trailer{}, err
 	}
-	header := Header{
-		Size:     int64(binary.LittleEndian.Uint64(block[8:])),
+	if position < int64(headerSize) {
+		return Trailer{}, corrupt("truncated trailer")
+	}
+	block = make([]byte, trailerSize)
+	if err := readFull(input, block); err != nil {
+		return Trailer{}, err
+	}
+	return parseTrailer(block)
+}
+
+// checkHeader is FORMAT.md 2: a complete header of another version is
+// unsupported, a shorter one corrupt.
+func checkHeader(block []byte) error {
+	if !bytes.HasPrefix(block, []byte(header[:4])) {
+		return ErrNotMVDZ
+	}
+	if len(block) != headerSize {
+		return corrupt("truncated header")
+	}
+	if string(block) != header {
+		return ErrUnsupportedVersion
+	}
+	return nil
+}
+
+func parseTrailer(block []byte) (Trailer, error) {
+	if len(block) != trailerSize || binary.LittleEndian.Uint32(block) != 0 {
+		return Trailer{}, corrupt("trailer")
+	}
+	trailer := Trailer{
+		Size:     binary.LittleEndian.Uint64(block[4:]),
 		Duration: math.MaxInt64,
-		CRC32:    binary.LittleEndian.Uint32(block[24:]),
+		CRC32:    binary.LittleEndian.Uint32(block[20:]),
 	}
 	const maxDurationMs = uint64(math.MaxInt64 / time.Millisecond)
-	if durationMs := binary.LittleEndian.Uint64(block[16:]); durationMs <= maxDurationMs {
-		header.Duration = time.Duration(durationMs) * time.Millisecond
+	if durationMs := binary.LittleEndian.Uint64(block[12:]); durationMs <= maxDurationMs {
+		trailer.Duration = time.Duration(durationMs) * time.Millisecond
 	}
-	copy(header.SHA256[:], block[28:])
-	return header, nil
+	copy(trailer.SHA256[:], block[24:])
+	return trailer, nil
 }
 
-// FORMAT.md 2.1
-func appendHeader(file []byte, header Header) []byte {
-	file = append(file, magic...)
-	file = binary.LittleEndian.AppendUint32(file, formatVersion)
-	file = binary.LittleEndian.AppendUint64(file, uint64(header.Size))
-	file = binary.LittleEndian.AppendUint64(file, uint64(header.Duration.Milliseconds()))
-	file = binary.LittleEndian.AppendUint32(file, header.CRC32)
-	return append(file, header.SHA256[:]...)
+func appendTrailer(file []byte, size, durationMs uint64, crc32 uint32, sha256 []byte) []byte {
+	file = binary.LittleEndian.AppendUint32(file, 0)
+	file = binary.LittleEndian.AppendUint64(file, size)
+	file = binary.LittleEndian.AppendUint64(file, durationMs)
+	file = binary.LittleEndian.AppendUint32(file, crc32)
+	return append(file, sha256...)
 }
 
-// FORMAT.md 2.2
-func appendModels(file []byte, body []byte) []byte {
-	file = binary.LittleEndian.AppendUint32(file, uint32(len(body)))
-	return append(file, body...)
-}
-
-// FORMAT.md 2.3
+// appendSegment writes a segment's fields and its coded bytes, FORMAT.md 2.
 func appendSegment(file []byte, raw []byte, durationMs uint32, coded []byte) []byte {
 	file = binary.LittleEndian.AppendUint32(file, uint32(len(coded)))
 	file = binary.LittleEndian.AppendUint32(file, uint32(len(raw)))
 	file = binary.LittleEndian.AppendUint32(file, durationMs)
 	file = binary.LittleEndian.AppendUint32(file, crc32.ChecksumIEEE(raw))
 	return append(file, coded...)
+}
+
+func readFull(input io.Reader, block []byte) error {
+	_, err := io.ReadFull(input, block)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return corrupt("incomplete file")
+	}
+	return err
 }

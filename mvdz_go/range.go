@@ -1,0 +1,267 @@
+package mvdz
+
+import "encoding/binary"
+
+// field is a model family, FORMAT.md 4. The values are not serialized.
+type field int
+
+const (
+	fieldTime field = iota
+	fieldType
+	fieldLength
+	fieldMask
+	fieldCommand
+	fieldPlayer
+	fieldFlags
+	fieldFrame
+	fieldPlayerOrigin
+	fieldPlayerAngle
+	fieldHeader
+	fieldGap
+	fieldBits
+	fieldMore
+	fieldEntityFrame
+	fieldEntityOrigin
+	fieldEntityAngle
+	fieldStatIndex
+	fieldStatValue
+	fieldChannel
+	fieldSound
+	fieldSoundOrigin
+	fieldKind
+	fieldTempOrigin
+	fieldUser
+	fieldUserByte
+	fieldUserAngle
+	fieldPlain
+)
+
+// rangeCoder is the one adaptive range stream of a segment, FORMAT.md 4. The
+// same code runs in both directions: encoding takes each symbol from source,
+// decoding ignores source and returns the symbol read.
+type rangeCoder struct {
+	isEncode bool
+	fallback [fieldPlain + 256]row
+	models   [fieldPlain + 1][]row
+	// The entries of all rows: a byte below its frequency.
+	entries  []uint32
+	interval interval
+}
+
+func newRangeEncoder() *rangeCoder {
+	return &rangeCoder{isEncode: true, interval: interval{width: 1<<32 - 1}}
+}
+
+func newRangeDecoder(body []byte) (*rangeCoder, error) {
+	if len(body) < 4 {
+		return nil, corrupt("range state")
+	}
+	return &rangeCoder{interval: interval{
+		input: body[4:],
+		value: binary.BigEndian.Uint32(body),
+		width: 1<<32 - 1,
+	}}, nil
+}
+
+// finish gives the encoder's range bytes, or checks the decoder's end.
+func (coder *rangeCoder) finish() ([]byte, error) {
+	if coder.isEncode {
+		return binary.BigEndian.AppendUint32(coder.interval.output, coder.interval.value), nil
+	}
+	if coder.interval.value != 0 || len(coder.interval.input) != 0 {
+		return nil, corrupt("range end")
+	}
+	return nil, nil
+}
+
+// symbol is FORMAT.md 4.2: the row of the context, the fallback row of the
+// field, then eight bits.
+func (coder *rangeCoder) symbol(field field, context int, source byte) (byte, error) {
+	index := int(field)
+	if field == fieldPlain {
+		index += context & 255
+		context = int(uint32(context) * 0x9e3779b1 >> 18)
+	}
+	rows := coder.models[field]
+	if context >= len(rows) {
+		rows = append(rows, make([]row, context+1-len(rows))...)
+		coder.models[field] = rows
+	}
+	current := &rows[context]
+	symbol, isHit, err := current.code(coder, source)
+	if err != nil || isHit {
+		return symbol, err
+	}
+	fallback := &coder.fallback[index]
+	symbol, isHit, err = fallback.code(coder, source)
+	if err != nil {
+		return 0, err
+	}
+	if !isHit {
+		bits, err := coder.interval.bits(coder.isEncode, 8, uint32(source))
+		if err != nil {
+			return 0, err
+		}
+		if symbol, err = fallback.add(coder, byte(bits)); err != nil {
+			return 0, err
+		}
+	}
+	return current.add(coder, symbol)
+}
+
+// residual is FORMAT.md 4.3.
+func (coder *rangeCoder) residual(field field, context int, source int32) (int32, error) {
+	magnitude := uint32(source)
+	if source < 0 {
+		magnitude = -magnitude
+	}
+	symbol, err := coder.symbol(field, context, bucket(source))
+	if err != nil {
+		return 0, err
+	}
+	if symbol > 64 {
+		return 0, corrupt("residual bucket")
+	}
+	if symbol == 0 {
+		return 0, nil
+	}
+	count := uint32(symbol-1) / 2
+	value, err := coder.interval.bits(coder.isEncode, min(count, 16), magnitude)
+	if err != nil {
+		return 0, err
+	}
+	if count > 16 {
+		high, err := coder.interval.bits(coder.isEncode, count-16, magnitude>>16)
+		if err != nil {
+			return 0, err
+		}
+		value |= high << 16
+	}
+	if count == 31 && (symbol != 64 || value != 0) {
+		return 0, corrupt("residual magnitude")
+	}
+	signed := int32(value | 1<<count)
+	if symbol&1 == 0 {
+		signed = -signed
+	}
+	return signed, nil
+}
+
+// row keeps byte counts in order of first appearance, FORMAT.md 4.2. Its
+// entries are coder.entries[start : start+len].
+type row struct {
+	total    uint32
+	start    uint32
+	len      uint16
+	capacity uint16
+}
+
+// code codes a byte of the row or the escape; false for the escape, which
+// an empty row codes without an interval operation.
+func (current *row) code(coder *rangeCoder, source byte) (byte, bool, error) {
+	if current.total == 0 {
+		return 0, false, nil
+	}
+	interval := &coder.interval
+	unit := interval.width / current.total
+	entries := coder.entries[current.start : current.start+uint32(current.len)]
+	start := uint32(0)
+	for index, entry := range entries {
+		frequency := entry >> 8
+		end := start + frequency
+		isHit := interval.value < unit*end
+		if coder.isEncode {
+			isHit = byte(entry) == source
+		}
+		if isHit {
+			if err := interval.narrow(coder.isEncode, unit*start, unit*frequency); err != nil {
+				return 0, false, err
+			}
+			entries[index] += 2 << 8
+			current.total += 2
+			return byte(entry), true, nil
+		}
+		start = end
+	}
+	return 0, false, interval.narrow(coder.isEncode, unit*start, unit*(current.total-start))
+}
+
+// add appends a byte the row escaped, with count 1.
+func (current *row) add(coder *rangeCoder, symbol byte) (byte, error) {
+	start, count := current.start, uint32(current.len)
+	if !coder.isEncode {
+		for _, entry := range coder.entries[start : start+count] {
+			if byte(entry) == symbol {
+				return 0, corrupt("duplicate symbol")
+			}
+		}
+	}
+	if current.len == current.capacity {
+		current.capacity = max(current.capacity*2, 2)
+		current.start = uint32(len(coder.entries))
+		coder.entries = append(coder.entries, coder.entries[start:start+count]...)
+		coder.entries = append(coder.entries, make([]uint32, uint32(current.capacity)-count)...)
+	}
+	coder.entries[current.start+count] = uint32(symbol) | 1<<8
+	current.len++
+	current.total += 2
+	return symbol, nil
+}
+
+// interval is the coder state of FORMAT.md 4.1: value is the encoder's low
+// word, or the decoder's offset from low.
+type interval struct {
+	input  []byte
+	output []byte
+	value  uint32
+	width  uint32
+}
+
+// bits codes count uniform bits, FORMAT.md 4.1.
+func (interval *interval) bits(isEncode bool, count uint32, source uint32) (uint32, error) {
+	unit := interval.width >> count
+	value := source & (1<<count - 1)
+	if !isEncode {
+		value = interval.value / unit
+	}
+	if value >= 1<<count {
+		return 0, corrupt("range bits")
+	}
+	return value, interval.narrow(isEncode, unit*value, unit)
+}
+
+// narrow keeps the slots from offset, width wide, and renormalizes.
+func (interval *interval) narrow(isEncode bool, offset, width uint32) error {
+	if isEncode {
+		low := interval.value + offset
+		if low < offset {
+			for index := len(interval.output) - 1; index >= 0; index-- {
+				interval.output[index]++
+				if interval.output[index] != 0 {
+					break
+				}
+			}
+		}
+		interval.value = low
+	} else {
+		interval.value -= offset
+		if interval.value >= width {
+			return corrupt("range interval")
+		}
+	}
+	interval.width = width
+	for interval.width < 1<<24 {
+		if isEncode {
+			interval.output = append(interval.output, byte(interval.value>>24))
+			interval.value <<= 8
+		} else {
+			if len(interval.input) == 0 {
+				return corrupt("range input")
+			}
+			interval.value = interval.value<<8 | uint32(interval.input[0])
+			interval.input = interval.input[1:]
+		}
+		interval.width <<= 8
+	}
+	return nil
+}
