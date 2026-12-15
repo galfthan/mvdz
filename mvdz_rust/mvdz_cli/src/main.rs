@@ -312,10 +312,9 @@ fn trailer_json(trailer: &mvdz::Trailer) -> String {
     use std::fmt::Write as _;
     // numbers and hexadecimal strings only: nothing needs escaping
     let mut json = format!(
-        "{{\"size_bytes\":{},\"duration_ms\":{},\"crc32\":\"{:08x}\",\"sha256\":\"",
+        "{{\"size_bytes\":{},\"duration_ms\":{},\"sha256\":\"",
         trailer.size(),
         trailer.duration().as_millis(),
-        trailer.crc32(),
     );
     for byte in trailer.sha256() {
         let _ = write!(json, "{byte:02x}");
@@ -366,7 +365,6 @@ mod tests {
             });
         assert_eq!(json["size_bytes"], demo.len());
         assert_eq!(json["duration_ms"], 1100);
-        assert_eq!(json["crc32"], format!("{:08x}", trailer.crc32()));
         assert_eq!(json["sha256"], sha256);
         Ok(())
     }

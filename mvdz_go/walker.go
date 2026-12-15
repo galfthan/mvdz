@@ -8,7 +8,8 @@ import (
 
 // walk runs the walk of FORMAT.md 5 to 7 over raw in both directions:
 // encoding reads the symbols from raw, decoding fills raw from the coder.
-func walk(raw []byte, mode byte, coder *rangeCoder) error {
+// On failure frameStart is the offset of the frame that failed.
+func walk(raw []byte, mode byte, coder *rangeCoder) (frameStart int, err error) {
 	walker := &walker{raw: raw, coder: coder, coordSize: 2, angleSize: 1}
 	if mode != 0 {
 		walker.coordSize = 4
@@ -18,55 +19,12 @@ func walk(raw []byte, mode byte, coder *rangeCoder) error {
 	}
 	var lastType, lastTime byte
 	for walker.position < len(raw) {
-		var err error
-		if lastTime, err = walker.byte(fieldTime, int(lastType)+256*int(lastTime&15)); err != nil {
-			return err
+		frameStart = walker.position
+		if err := walker.frame(&lastType, &lastTime); err != nil {
+			return frameStart, err
 		}
-		if lastType, err = walker.byte(fieldType, int(lastType)+256*boolInt(lastTime != 0)); err != nil {
-			return err
-		}
-		walker.time += int32(lastTime)
-		kind := int(lastType & 7)
-		if kind == demSet {
-			if err := walker.plain(8); err != nil {
-				return err
-			}
-			continue
-		}
-		if kind == 0 || kind == 7 {
-			return corrupt("frame type")
-		}
-		if kind == demMultiple {
-			mask, err := walker.word(fieldMask, 0, 4)
-			if err != nil {
-				return err
-			}
-			if mask == 0 {
-				kind = 7
-			}
-		}
-		length, err := walker.take(4)
-		if err != nil {
-			return err
-		}
-		start := walker.position
-		payloadEnd := 0
-		if walker.coder.isEncode {
-			payloadLen := binary.LittleEndian.Uint32(length)
-			if uint64(payloadLen) > uint64(len(raw)-start) {
-				return corrupt("payload length")
-			}
-			payloadEnd = start + int(payloadLen)
-		}
-		if err := walker.payload(kind, int(lastType>>3), payloadEnd); err != nil {
-			return err
-		}
-		if walker.coder.isEncode && walker.position != payloadEnd {
-			return corrupt("short command")
-		}
-		binary.LittleEndian.PutUint32(length, uint32(walker.position-start))
 	}
-	return nil
+	return 0, nil
 }
 
 // walker is the segment state of FORMAT.md 5 to 7. Each segment starts from
@@ -89,7 +47,7 @@ type walker struct {
 	lastPlayer  byte
 	lastUser    int
 	lastHeader  byte
-	history     uint32
+	history     uint16
 	point       [3]uint32
 }
 
@@ -120,6 +78,57 @@ type track struct {
 
 var usercmdHeader = []byte{23, 0, 0, 0, 1, 0}
 
+const maxTempEntityKind = 13
+
+// frame is FORMAT.md 5.2.
+func (walker *walker) frame(lastType, lastTime *byte) error {
+	var err error
+	if *lastTime, err = walker.byte(fieldTime, int(*lastType)+256*int(*lastTime&15)); err != nil {
+		return err
+	}
+	if *lastType, err = walker.byte(fieldType, int(*lastType)+256*boolInt(*lastTime != 0)); err != nil {
+		return err
+	}
+	walker.time += int32(*lastTime)
+	kind := int(*lastType & 7)
+	if kind == demSet {
+		return walker.plain(8)
+	}
+	if kind == 0 || kind == 7 {
+		return corrupt("frame type")
+	}
+	if kind == demMultiple {
+		mask, err := walker.word(fieldMask, 0, 4)
+		if err != nil {
+			return err
+		}
+		if mask == 0 {
+			kind = 7
+		}
+	}
+	length, err := walker.take(4)
+	if err != nil {
+		return err
+	}
+	start := walker.position
+	payloadEnd := 0
+	if walker.coder.isEncode {
+		payloadLen := binary.LittleEndian.Uint32(length)
+		if uint64(payloadLen) > uint64(len(walker.raw)-start) {
+			return corrupt("payload length")
+		}
+		payloadEnd = start + int(payloadLen)
+	}
+	if err := walker.payload(kind, int(*lastType>>3), payloadEnd); err != nil {
+		return err
+	}
+	if walker.coder.isEncode && walker.position != payloadEnd {
+		return corrupt("short command")
+	}
+	binary.LittleEndian.PutUint32(length, uint32(walker.position-start))
+	return nil
+}
+
 // payload is FORMAT.md 5.3. The encoder reads up to payloadEnd.
 func (walker *walker) payload(kind, target, payloadEnd int) error {
 	first := walker.first[kind]
@@ -130,7 +139,7 @@ func (walker *walker) payload(kind, target, payloadEnd int) error {
 			if walker.position > payloadEnd {
 				return corrupt("short command")
 			}
-			source = nextCommand(walker.raw[walker.position:payloadEnd], kind)
+			source = nextCommand(walker.raw[walker.position:payloadEnd], kind, walker.coordSize)
 		}
 		command, err := walker.coder.symbol(fieldCommand, (kind*8+first)*64+previous, source)
 		if err != nil {
@@ -208,22 +217,14 @@ func (walker *walker) body(command byte, target int) error {
 		return err
 	case 6:
 		return walker.sound()
-	case 23:
+	case svcTempEntity:
 		return walker.tempEntity()
-	case 1, 27, 28, 34, 35:
-		return nil
-	case 14, 36:
-		return walker.plain(3)
-	case 19:
-		return walker.plain(2 + 3*walker.coordSize)
-	case 24, 32, 44:
-		return walker.plain(1)
-	case 37, 38:
-		return walker.plain(5)
-	case 39, 53:
-		return walker.plain(2)
 	}
-	return corrupt("command")
+	bodyLen, isKnown := bodyLen(command, walker.coordSize)
+	if !isKnown {
+		return corrupt("command")
+	}
+	return walker.plain(bodyLen)
 }
 
 // player is FORMAT.md 7.1.
@@ -258,7 +259,7 @@ func (walker *walker) player() error {
 		}
 		track := &player.tracks[axis]
 		change := track.velocity
-		if size == 2 && player.interval != 0 && player.interval != interval {
+		if size == 2 && player.interval != 0 {
 			change = change * min(interval, 32767) / player.interval
 		}
 		if err := walker.axis(track, field, axis%3, size, flags&(1<<axis) != 0, change); err != nil {
@@ -281,7 +282,7 @@ func (walker *walker) packetEntities() error {
 			return err
 		}
 		*follower = low - byte(previous)
-		high, err := walker.byte(fieldBits, int(walker.bitsHistory[low])+256*boolInt(low == 0))
+		high, err := walker.byte(fieldBits, int(walker.bitsHistory[low]))
 		if err != nil {
 			return err
 		}
@@ -379,7 +380,7 @@ func (walker *walker) tempEntity() error {
 	if err != nil {
 		return err
 	}
-	if kind > 13 {
+	if kind > maxTempEntityKind {
 		return corrupt("unsupported field")
 	}
 	if kind == 2 || kind == 12 {
@@ -513,7 +514,7 @@ func (walker *walker) plain(count int) error {
 			return err
 		}
 		plainBytes[index] = symbol
-		walker.history = walker.history<<8 | uint32(symbol)
+		walker.history = walker.history<<8 | uint16(symbol)
 	}
 	return nil
 }
@@ -559,8 +560,9 @@ func (walker *walker) take(count int) ([]byte, error) {
 }
 
 // nextCommand is the command the encoder chooses at the start of rest, the
-// unread bytes of the payload, FORMAT.md 5.3.
-func nextCommand(rest []byte, kind int) byte {
+// unread bytes of the payload, FORMAT.md 5.3: 255 also for a body that would
+// fail on the bytes ahead.
+func nextCommand(rest []byte, kind, coordSize int) byte {
 	if len(rest) == 0 {
 		return 0
 	}
@@ -574,11 +576,41 @@ func nextCommand(rest []byte, kind int) byte {
 		}
 		return 255
 	}
-	switch command := rest[0]; command {
-	case 1, 3, 6, 14, 19, 23, 24, 27, 28, 32, 34, 35, 36, 37, 38, 39, 42, 44, 47, 48, 53:
+	command := rest[0]
+	isWalkable := false
+	switch command {
+	case 6, svcPlayerInfo, svcPacketEntities, 48:
+		isWalkable = true
+	case svcTempEntity:
+		isWalkable = len(rest) > 1 && rest[1] <= maxTempEntityKind
+	default:
+		bodyLen, isKnown := bodyLen(command, coordSize)
+		isWalkable = isKnown && bodyLen < len(rest)
+	}
+	if isWalkable {
 		return command
 	}
 	return 255
+}
+
+// bodyLen is the body length of a command of FORMAT.md 5.4 with a body of
+// fixed length, all plain bytes but command 3.
+func bodyLen(command byte, coordSize int) (int, bool) {
+	switch command {
+	case 1, 27, 28, 34, 35:
+		return 0, true
+	case 24, 32, 44:
+		return 1, true
+	case 3, 39, 53:
+		return 2, true
+	case 14, 36:
+		return 3, true
+	case 37, 38:
+		return 5, true
+	case 19:
+		return 2 + 3*coordSize, true
+	}
+	return 0, false
 }
 
 // difference is value - prediction as a signed number of size bytes.

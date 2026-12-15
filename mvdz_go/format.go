@@ -13,8 +13,7 @@ import (
 // Trailer describes the demo, FORMAT.md 2.
 type Trailer struct {
 	Size     uint64
-	Duration time.Duration // whole milliseconds; the largest Duration for a longer one
-	CRC32    uint32
+	Duration time.Duration     // whole milliseconds; the largest Duration for a longer one
 	SHA256   [sha256.Size]byte // a claim of the encoder: not checked by decoding
 }
 
@@ -24,7 +23,7 @@ const (
 	lenFieldSize      = 4
 	segmentFieldsSize = 4 + 4 + 4
 	maxRawLen         = 1 << 18
-	trailerSize       = 56
+	trailerSize       = 52
 )
 
 // ReadTrailer reads the metadata at the end of a file without checking the
@@ -73,21 +72,19 @@ func parseTrailer(block []byte) (Trailer, error) {
 	trailer := Trailer{
 		Size:     binary.LittleEndian.Uint64(block[4:]),
 		Duration: math.MaxInt64,
-		CRC32:    binary.LittleEndian.Uint32(block[20:]),
 	}
 	const maxDurationMs = uint64(math.MaxInt64 / time.Millisecond)
 	if durationMs := binary.LittleEndian.Uint64(block[12:]); durationMs <= maxDurationMs {
 		trailer.Duration = time.Duration(durationMs) * time.Millisecond
 	}
-	copy(trailer.SHA256[:], block[24:])
+	copy(trailer.SHA256[:], block[20:])
 	return trailer, nil
 }
 
-func appendTrailer(file []byte, size, durationMs uint64, crc32 uint32, sha256 []byte) []byte {
+func appendTrailer(file []byte, size, durationMs uint64, sha256 []byte) []byte {
 	file = binary.LittleEndian.AppendUint32(file, 0)
 	file = binary.LittleEndian.AppendUint64(file, size)
 	file = binary.LittleEndian.AppendUint64(file, durationMs)
-	file = binary.LittleEndian.AppendUint32(file, crc32)
 	return append(file, sha256...)
 }
 

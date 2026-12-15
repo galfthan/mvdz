@@ -36,8 +36,8 @@ typedef enum field {
 enum {
     /* The rows of a track field: (2 * 16 + 15) * 24 + 23 + 1. */
     AXIS_CONTEXT_COUNT = 1152,
-    /* The rows of the plain field: the hashed history keeps 14 bits. */
-    PLAIN_CONTEXT_COUNT = 1 << 14,
+    /* The rows of the plain field: the two previous plain bytes. */
+    PLAIN_CONTEXT_COUNT = 1 << 16,
     MIN_WIDTH = 1 << 24
 };
 
@@ -154,7 +154,6 @@ static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_
     uint32_t fallback_index = (uint32_t)field_id;
     if (field_id == FIELD_PLAIN) {
         fallback_index += context & 255;
-        context = (uint32_t)(context * UINT32_C(0x9E3779B1)) >> 18;
     }
     if (context >= context_count(field_id)) {
         return corrupt("context");
@@ -189,37 +188,37 @@ static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_
     return error;
 }
 
-/* Each field has a row per context the walk can form. */
+/* FORMAT.md 4.2: each field has a row per context the walk can form. */
 static uint32_t context_count(field field_id) {
     static const uint32_t counts[FIELD_COUNT] = {
-        4096,
-        512,
-        3,
-        4,
-        4096,
-        256,
-        512,
-        2048,
-        AXIS_CONTEXT_COUNT,
-        AXIS_CONTEXT_COUNT,
-        1,
-        256,
-        512,
-        258,
-        1,
-        AXIS_CONTEXT_COUNT,
-        AXIS_CONTEXT_COUNT,
-        1,
-        256,
-        4,
-        8,
-        256,
-        1,
-        15,
-        1024,
-        2560,
-        AXIS_CONTEXT_COUNT,
-        PLAIN_CONTEXT_COUNT,
+        [FIELD_TIME] = 4096,
+        [FIELD_TYPE] = 512,
+        [FIELD_LENGTH] = 3,
+        [FIELD_MASK] = 4,
+        [FIELD_COMMAND] = 4096,
+        [FIELD_PLAYER] = 256,
+        [FIELD_FLAGS] = 512,
+        [FIELD_FRAME] = 2048,
+        [FIELD_PLAYER_ORIGIN] = AXIS_CONTEXT_COUNT,
+        [FIELD_PLAYER_ANGLE] = AXIS_CONTEXT_COUNT,
+        [FIELD_HEADER] = 1,
+        [FIELD_GAP] = 256,
+        [FIELD_BITS] = 256,
+        [FIELD_MORE] = 258,
+        [FIELD_ENTITY_FRAME] = 1,
+        [FIELD_ENTITY_ORIGIN] = AXIS_CONTEXT_COUNT,
+        [FIELD_ENTITY_ANGLE] = AXIS_CONTEXT_COUNT,
+        [FIELD_STAT_INDEX] = 1,
+        [FIELD_STAT_VALUE] = 256,
+        [FIELD_CHANNEL] = 4,
+        [FIELD_SOUND] = 8,
+        [FIELD_SOUND_ORIGIN] = 256,
+        [FIELD_KIND] = 1,
+        [FIELD_TEMP_ORIGIN] = 15,
+        [FIELD_USER] = 1024,
+        [FIELD_USER_BYTE] = 2560,
+        [FIELD_USER_ANGLE] = AXIS_CONTEXT_COUNT,
+        [FIELD_PLAIN] = PLAIN_CONTEXT_COUNT,
     };
     return counts[field_id];
 }

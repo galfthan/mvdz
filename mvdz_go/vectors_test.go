@@ -65,7 +65,7 @@ func TestReaderErrorIsSticky(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	file[len(file)-trailerSize+20] ^= 1 // the demo CRC-32
+	file[len(file)-trailerSize+4] ^= 1 // the demo size
 	reader, err := NewReader(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
@@ -153,7 +153,7 @@ func TestTrailerDuration(test *testing.T) {
 		math.MaxUint64: math.MaxInt64,
 	}
 	for durationMs, expected := range cases {
-		block := appendTrailer(nil, 0, durationMs, 0, make([]byte, sha256.Size))
+		block := appendTrailer(nil, 0, durationMs, make([]byte, sha256.Size))
 		trailer, err := parseTrailer(block)
 		if err != nil || trailer.Duration != expected {
 			test.Errorf("%d ms: got %v and %v, want %v", durationMs, trailer.Duration, err, expected)

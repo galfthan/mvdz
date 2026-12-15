@@ -10,7 +10,7 @@ pub(crate) const HEADER_SIZE: usize = HEADER.len();
 pub(crate) const LEN_FIELD_SIZE: usize = 4;
 pub(crate) const SEGMENT_FIELDS_SIZE: usize = 12;
 pub(crate) const MAX_RAW_LEN: u64 = 1 << 18;
-pub(crate) const TRAILER_SIZE: usize = 56;
+pub(crate) const TRAILER_SIZE: usize = 52;
 
 pub(crate) fn check_header(bytes: &[u8]) -> Result<()> {
     if !bytes.starts_with(b"MVDZ") {
@@ -29,16 +29,14 @@ pub(crate) fn check_header(bytes: &[u8]) -> Result<()> {
 pub struct Trailer {
     size: u64,
     duration_ms: u64,
-    crc32: u32,
     sha256: [u8; 32],
 }
 
 impl Trailer {
-    pub(crate) fn new(size: u64, duration_ms: u64, crc32: u32, sha256: [u8; 32]) -> Self {
+    pub(crate) fn new(size: u64, duration_ms: u64, sha256: [u8; 32]) -> Self {
         Self {
             size,
             duration_ms,
-            crc32,
             sha256,
         }
     }
@@ -50,10 +48,6 @@ impl Trailer {
     /// In whole milliseconds.
     pub fn duration(&self) -> Duration {
         Duration::from_millis(self.duration_ms)
-    }
-
-    pub fn crc32(&self) -> u32 {
-        self.crc32
     }
 
     pub fn sha256(&self) -> &[u8; 32] {
@@ -68,7 +62,7 @@ impl Trailer {
         let mut header = [0; HEADER_SIZE];
         input.read_exact(&mut header)?;
         check_header(&header)?;
-        if input.seek(SeekFrom::End(-56))? < HEADER_SIZE as u64 {
+        if input.seek(SeekFrom::End(-52))? < HEADER_SIZE as u64 {
             return corrupt("truncated trailer");
         }
         let mut bytes = [0; TRAILER_SIZE];
@@ -80,8 +74,7 @@ impl Trailer {
         let mut bytes = [0; TRAILER_SIZE];
         bytes[4..12].copy_from_slice(&self.size.to_le_bytes());
         bytes[12..20].copy_from_slice(&self.duration_ms.to_le_bytes());
-        bytes[20..24].copy_from_slice(&self.crc32.to_le_bytes());
-        bytes[24..].copy_from_slice(&self.sha256);
+        bytes[20..].copy_from_slice(&self.sha256);
         bytes
     }
 }
@@ -94,7 +87,6 @@ pub(crate) fn parse_trailer(mut bytes: &[u8]) -> Result<Trailer> {
     Ok(Trailer::new(
         read_u64(&mut bytes).ok_or(error)?,
         read_u64(&mut bytes).ok_or(error)?,
-        read_u32(&mut bytes).ok_or(error)?,
         *read_array(&mut bytes).ok_or(error)?,
     ))
 }

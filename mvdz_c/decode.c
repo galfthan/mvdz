@@ -14,7 +14,7 @@ typedef struct decoder {
 
 static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_write write,
                                   void *write_context);
-static mvdz_error check_trailer(file_reader reader, uint64_t raw_total, uint32_t demo_crc32);
+static mvdz_error check_trailer(file_reader reader, uint64_t raw_total);
 static bool read_exact(file_reader reader, uint8_t *buffer, size_t len);
 
 mvdz_error mvdz_decode(mvdz_read read, void *read_context, mvdz_write write, void *write_context) {
@@ -46,7 +46,6 @@ mvdz_error mvdz_decode(mvdz_read read, void *read_context, mvdz_write write, voi
 static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_write write,
                                   void *write_context) {
     uint64_t raw_total = 0;
-    uint32_t demo_crc32 = 0;
     for (;;) {
         uint8_t len_field[LEN_FIELD_SIZE];
         if (!read_exact(reader, len_field, LEN_FIELD_SIZE)) {
@@ -54,7 +53,7 @@ static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_wri
         }
         uint32_t coded_len = le_uint32(len_field);
         if (coded_len == 0) {
-            return check_trailer(reader, raw_total, demo_crc32);
+            return check_trailer(reader, raw_total);
         }
         if (coded_len > MAX_RAW_LEN) {
             return corrupt("segment size");
@@ -84,19 +83,18 @@ static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_wri
             return stopped;
         }
         raw_total += raw_len;
-        demo_crc32 = crc32_update(demo_crc32, buffers->raw, raw_len);
     }
 }
 
-/* The trailer after its zero length field: size, duration_ms, crc32, sha256. Duration and
+/* The trailer after its zero length field: size, duration_ms, sha256. Duration and
  * SHA-256 are claims, not checked. */
-static mvdz_error check_trailer(file_reader reader, uint64_t raw_total, uint32_t demo_crc32) {
+static mvdz_error check_trailer(file_reader reader, uint64_t raw_total) {
     uint8_t trailer[TRAILER_SIZE - LEN_FIELD_SIZE];
     if (!read_exact(reader, trailer, sizeof trailer)) {
         return corrupt("incomplete file");
     }
-    if (le_uint64(trailer) != raw_total || le_uint32(trailer + 16) != demo_crc32) {
-        return corrupt("demo size or checksum");
+    if (le_uint64(trailer) != raw_total) {
+        return corrupt("demo size");
     }
     uint8_t trailing;
     if (reader.read(reader.context, &trailing, 1) != 0) {

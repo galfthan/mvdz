@@ -25,7 +25,6 @@ impl Trailer {
     pub fn read(input: impl Read + Seek) -> Result<Self>
     pub fn size(&self) -> u64
     pub fn duration(&self) -> Duration
-    pub fn crc32(&self) -> u32
     pub fn sha256(&self) -> &[u8; 32]                     // a claim: not checked by decoding
 }
 
@@ -57,11 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 In memory: give `encode` a `std::io::Cursor` over the demo and a `Vec` to write to, and
 call `read_to_end` on a `Decoder` over a slice. Settings chain:
 `Encoder::new().max_threads(4).max_memory(64 << 20)`, and the same two on a `Decoder`.
-`Trailer::read(file)` gives the claimed size, duration and hashes without decoding.
+`Trailer::read(file)` gives the claimed size, duration and SHA-256 without decoding.
 
 Decoders never panic on corrupt input; they return an error. `Decoder` yields only
 checked bytes: each segment's CRC-32 is checked before its bytes are returned, the
-whole demo's before the end.
+demo size before the end.
 
 Decoding during a download: the input fails with `ErrorKind::WouldBlock` when no bytes
 have arrived, `read` passes it on, call `read` again. `Decoder::new` needs the whole

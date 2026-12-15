@@ -4,7 +4,6 @@ package mvdz
 
 import (
 	"encoding/binary"
-	"hash/crc32"
 	"io"
 	"runtime"
 )
@@ -16,8 +15,7 @@ type Reader struct {
 	MaxMemory int64
 
 	input       io.Reader
-	rawTotal    uint64 // of the segments decoded
-	demoCRC32   uint32
+	rawTotal    uint64   // of the segments decoded
 	pending     []byte   // a segment length read ahead of a batch
 	ready       [][]byte // decoded and checked segments, in order
 	deferredErr error    // met after them
@@ -94,7 +92,6 @@ func (reader *Reader) decodeBatch() {
 			return
 		}
 		reader.rawTotal += uint64(len(raw))
-		reader.demoCRC32 = crc32.Update(reader.demoCRC32, crc32.IEEETable, raw)
 		reader.ready = append(reader.ready, raw)
 	}
 }
@@ -138,8 +135,8 @@ func (reader *Reader) finish() error {
 	if err != nil {
 		return err
 	}
-	if trailer.Size != reader.rawTotal || trailer.CRC32 != reader.demoCRC32 {
-		return corrupt("demo size or checksum")
+	if trailer.Size != reader.rawTotal {
+		return corrupt("demo size")
 	}
 	var trailing [1]byte
 	count, err := io.ReadFull(reader.input, trailing[:])

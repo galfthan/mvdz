@@ -26,7 +26,6 @@ func ReadTrailer(input io.ReadSeeker) (Trailer, error)
 type Trailer struct {
     Size     uint64
     Duration time.Duration
-    CRC32    uint32
     SHA256   [sha256.Size]byte // a claim: not checked by decoding
 }
 

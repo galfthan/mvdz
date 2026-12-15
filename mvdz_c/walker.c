@@ -58,7 +58,7 @@ typedef struct walker {
     uint8_t last_player;
     uint32_t last_user;
     uint8_t last_header;
-    uint32_t history;
+    uint16_t history;
     uint32_t point[3];
 } walker;
 
@@ -274,7 +274,7 @@ static mvdz_error walker_player(walker *state) {
         uint32_t size = is_origin ? state->coord_size : 2;
         track *current_track = &current->tracks[axis];
         int32_t change = current_track->velocity;
-        bool is_scaled = size == 2 && current->interval != 0 && current->interval != elapsed;
+        bool is_scaled = size == 2 && current->interval != 0;
         if (is_scaled) {
             change = change * interval_ms / current->interval;
         }
@@ -302,8 +302,7 @@ static mvdz_error walker_entities(walker *state) {
         }
         state->follower[previous] = (uint8_t)(low - (uint8_t)previous);
         uint8_t high;
-        error = walker_byte(state, FIELD_BITS, state->bits_history[low] + (low == 0 ? 256u : 0u),
-                            &high);
+        error = walker_byte(state, FIELD_BITS, state->bits_history[low], &high);
         if (error.kind != MVDZ_OK) {
             return error;
         }
@@ -505,7 +504,7 @@ static mvdz_error walker_plain(walker *state, size_t len) {
     for (size_t index = 0; index < len && error.kind == MVDZ_OK; index++) {
         error = range_coder_symbol(state->coder, FIELD_PLAIN, state->history, &bytes[index]);
         if (error.kind == MVDZ_OK) {
-            state->history = state->history << 8 | bytes[index];
+            state->history = (uint16_t)(state->history << 8 | bytes[index]);
         }
     }
     return error;

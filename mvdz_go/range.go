@@ -36,6 +36,41 @@ const (
 	fieldPlain
 )
 
+// axisContextCount is the count of the contexts of axis, FORMAT.md 6.
+const axisContextCount = (2*16+15)*24 + 23 + 1
+
+// contextCount is the table of FORMAT.md 4.2.
+var contextCount = [fieldPlain + 1]int{
+	fieldTime:         4096,
+	fieldType:         512,
+	fieldLength:       3,
+	fieldMask:         4,
+	fieldCommand:      4096,
+	fieldPlayer:       256,
+	fieldFlags:        512,
+	fieldFrame:        2048,
+	fieldPlayerOrigin: axisContextCount,
+	fieldPlayerAngle:  axisContextCount,
+	fieldHeader:       1,
+	fieldGap:          256,
+	fieldBits:         256,
+	fieldMore:         258,
+	fieldEntityFrame:  1,
+	fieldEntityOrigin: axisContextCount,
+	fieldEntityAngle:  axisContextCount,
+	fieldStatIndex:    1,
+	fieldStatValue:    256,
+	fieldChannel:      4,
+	fieldSound:        8,
+	fieldSoundOrigin:  256,
+	fieldKind:         1,
+	fieldTempOrigin:   15,
+	fieldUser:         1024,
+	fieldUserByte:     2560,
+	fieldUserAngle:    axisContextCount,
+	fieldPlain:        1 << 16,
+}
+
 // rangeCoder is the one adaptive range stream of a segment, FORMAT.md 4. The
 // same code runs in both directions: encoding takes each symbol from source,
 // decoding ignores source and returns the symbol read.
@@ -80,7 +115,9 @@ func (coder *rangeCoder) symbol(field field, context int, source byte) (byte, er
 	index := int(field)
 	if field == fieldPlain {
 		index += context & 255
-		context = int(uint32(context) * 0x9e3779b1 >> 18)
+	}
+	if context >= contextCount[field] {
+		return 0, corrupt("context")
 	}
 	rows := coder.models[field]
 	if context >= len(rows) {

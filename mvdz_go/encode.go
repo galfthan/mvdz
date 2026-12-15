@@ -2,7 +2,7 @@ package mvdz
 
 import (
 	"crypto/sha256"
-	"hash/crc32"
+	"encoding/binary"
 	"io"
 	"math"
 	"runtime"
@@ -26,7 +26,6 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 	}
 	segments := segmentReader{input: input}
 	var size, durationMs uint64
-	var demoCRC32 uint32
 	demoSHA256 := sha256.New()
 	batchLen := segmentsInFlight(encoder.MaxMemory, runtime.GOMAXPROCS(0))
 	for {
@@ -39,32 +38,45 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 			if err != nil {
 				return err
 			}
-			if size > math.MaxUint64-uint64(len(segment.raw)) || durationMs > math.MaxUint64-uint64(segment.durationMs) {
-				return ErrDemoTooLarge
-			}
-			size += uint64(len(segment.raw))
-			durationMs += uint64(segment.durationMs)
-			demoCRC32 = crc32.Update(demoCRC32, crc32.IEEETable, segment.raw)
-			demoSHA256.Write(segment.raw)
 			batch = append(batch, segment)
 		}
 		if len(batch) == 0 {
 			break
 		}
 		blocks := make([][]byte, len(batch))
+		rawLens := make([]int, len(batch))
 		errs := make([]error, len(batch))
 		inParallel(len(batch), func(index int) {
-			blocks[index], errs[index] = batch[index].encode()
+			blocks[index], rawLens[index], errs[index] = batch[index].encode()
 		})
 		for index, block := range blocks {
 			if errs[index] != nil {
 				return errs[index]
 			}
-			if _, err := output.Write(block); err != nil {
-				return err
+			segment := batch[index]
+			if block != nil {
+				segmentDurationMs := binary.LittleEndian.Uint32(block[8:])
+				if size > math.MaxUint64-uint64(rawLens[index]) || durationMs > math.MaxUint64-uint64(segmentDurationMs) {
+					return ErrDemoTooLarge
+				}
+				size += uint64(rawLens[index])
+				durationMs += uint64(segmentDurationMs)
+				demoSHA256.Write(segment.raw[:rawLens[index]])
+				if _, err := output.Write(block); err != nil {
+					return err
+				}
+			}
+			if rawLens[index] < len(segment.raw) {
+				// The segments after a moved cut were coded in vain.
+				rest := segment.raw[rawLens[index]:]
+				for _, later := range batch[index+1:] {
+					rest = append(rest[:len(rest):len(rest)], later.raw...)
+				}
+				segments.unreadFront(rest, segment.mode, block == nil)
+				break
 			}
 		}
 	}
-	_, err := output.Write(appendTrailer(nil, size, durationMs, demoCRC32, demoSHA256.Sum(nil)))
+	_, err := output.Write(appendTrailer(nil, size, durationMs, demoSHA256.Sum(nil)))
 	return err
 }

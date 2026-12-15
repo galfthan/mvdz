@@ -18,10 +18,13 @@ width-switch.normal.mvdz	f4d7f944fb660be9854b2d65821eceb44e2d4191cad3db1df57d5fe
 truncated-match.normal.mvdz	00fd501572f7ae55e030f93c7f548bb0630d69f1597999128ba9c6a819f06438	1058109	synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (section 3)
 oversized-frame.normal.mvdz	87c2b90a66bd372f46f6070a295e4f8220ab278ab2e66b1369d7de77ab1e1c4b	404178	synthetic demo with 384 KiB of nops in one frame, cut at 256 KiB, then more frames (section 3)
 entity-words.normal.mvdz	43588cc355d1a081c754764a230937f62dd647e19cdfbe02c99fa478a83d9cd4	250965	synthetic demo with a packet of 120000 entity words, in descending order
-hostile-size.mvdz	error: corrupt: demo size or checksum	-	a claimed size of 2^64 - 1
-hostile-crc.mvdz	error: corrupt: demo size or checksum	-	one bit of the demo CRC flipped
-hostile-repeated.mvdz	error: corrupt: demo size or checksum	-	the segment twice
-hostile-missing.mvdz	error: corrupt: demo size or checksum	-	the segment dropped
+bad-frame-middle.normal.mvdz	8730f291885695d88deab4e4de6c28b6f3bc8c59ee2f44e550715bc5c91ce5f2	10964	a frame that fails the walk between good ones (section 3.2)
+bad-frame-first.normal.mvdz	27a20e621feec8988fc9e089f667ad08e67b16bd6c273a43f86fb8be3f28503c	5486	a frame that fails the walk first, then good ones
+bad-frame-run.normal.mvdz	6fcaaa632ee51e93fdd01510b4767d7bbf6bb026acb2e42b14c96a3cc6c6a3ee	10980	three frames that fail the walk between good ones
+avoided-failures.normal.mvdz	95181a6c346ff41484cfb9a6bbcfd083cfcb1c3e75158b97f5b21c117e59c596	10985	a temp entity of kind 20 and a command 37 past its payload end, coded as suffixes (section 5.3)
+hostile-size.mvdz	error: corrupt: demo size	-	a claimed size of 2^64 - 1
+hostile-repeated.mvdz	error: corrupt: demo size	-	the segment twice
+hostile-missing.mvdz	error: corrupt: demo size	-	the segment dropped
 hostile-range-trailing.mvdz	error: corrupt: range end	-	an extra range byte
 hostile-range-short.mvdz	error: corrupt: range input	-	the last range byte dropped
 hostile-state.mvdz	error: corrupt: range state	-	only three bytes of the initial state
@@ -30,8 +33,8 @@ hostile-version.mvdz	error: unsupported MVDZ version	-	byte 4 inverted
 hostile-segment-crc.mvdz	error: corrupt: segment checksum	-	byte 20 inverted
 hostile-mode.mvdz	error: corrupt: segment mode	-	byte 24 inverted
 hostile-initial.mvdz	error: corrupt: frame type	-	byte 25 inverted
-hostile-last.mvdz	error: corrupt: range end	-	byte 565 inverted
-hostile-stop.mvdz	error: corrupt: incomplete file	-	byte 566 inverted
+hostile-last.mvdz	error: corrupt: range end	-	byte 732 inverted
+hostile-stop.mvdz	error: corrupt: incomplete file	-	byte 733 inverted
 hostile-length.mvdz	error: corrupt: segment size	-	u32 at 8 set to 4294967295
 hostile-empty.mvdz	error: corrupt: empty segment	-	u32 at 12 set to 0
 hostile-raw-length.mvdz	error: corrupt: segment too large	-	u32 at 12 set to 262145
@@ -40,5 +43,5 @@ hostile-range-max.mvdz	error: corrupt: range bits	-	u32 at 25 set to 4294967295
 hostile-cut-0.mvdz	error: corrupt: truncated header	-	first 5 bytes
 hostile-cut-1.mvdz	error: corrupt: incomplete file	-	first 8 bytes
 hostile-cut-2.mvdz	error: corrupt: incomplete file	-	first 11 bytes
-hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 621 bytes
+hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 784 bytes
 hostile-trailing.mvdz	error: corrupt: trailing bytes	-	one byte after the trailer

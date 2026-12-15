@@ -99,9 +99,6 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     other.trailer = with_size(&other.trailer, u64::MAX);
     add("size", other.build(), "a claimed size of 2^64 - 1");
     let mut other = file_parts.clone();
-    other.trailer = with_crc32(&other.trailer, other.trailer.crc32() ^ 1);
-    add("crc", other.build(), "one bit of the demo CRC flipped");
-    let mut other = file_parts.clone();
     other.segments.extend(file_parts.segments.clone());
     add("repeated", other.build(), "the segment twice");
     let mut other = file_parts.clone();
@@ -494,6 +491,70 @@ fn entity_words_demo() -> Vec<u8> {
     demo.0
 }
 
+/// A player info cut short: its frame fails the walk.
+fn bad_frame() -> Vec<u8> {
+    let mut demo = Demo(Vec::new());
+    demo.frame(0, 6, &[crate::protocol::SVC_PLAYER_INFO, 0]);
+    demo.0
+}
+
+/// Good frames, then `bad_count` bad frames, then good frames; the good parts as cut.
+fn bad_frames_demo(has_frames_before: bool, bad_count: usize) -> (Vec<u8>, Vec<usize>) {
+    let good = synthetic(&[], false);
+    let mut demo = Vec::new();
+    let mut raw_lens = Vec::new();
+    if has_frames_before {
+        demo.extend_from_slice(&good);
+        raw_lens.push(good.len());
+    }
+    for _ in 0..bad_count {
+        demo.extend(bad_frame());
+        raw_lens.push(bad_frame().len());
+    }
+    demo.extend_from_slice(&good);
+    raw_lens.push(good.len());
+    (demo, raw_lens)
+}
+
+/// FORMAT.md 3.2: only the frame that fails the walk is stored.
+#[test]
+fn a_bad_frame_is_stored_alone() -> anyhow::Result<()> {
+    for (has_frames_before, bad_count) in [(true, 1), (false, 1), (true, 3)] {
+        let (demo, raw_lens) = bad_frames_demo(has_frames_before, bad_count);
+        let file = crate::encode(&demo, 1)?;
+        let segments = parts(&file)?.segments;
+        let cut: Vec<usize> = segments
+            .iter()
+            .map(|segment| Ok(parse_segment_header(segment)?.raw_len() as usize))
+            .collect::<anyhow::Result<_>>()?;
+        assert_eq!(cut, raw_lens, "before {has_frames_before}, {bad_count} bad");
+        assert_eq!(stored_len(&file)?, bad_count * bad_frame().len());
+        assert_eq!(crate::encode(&demo, 4)?, file);
+        assert_eq!(crate::decode(&file, 1)?, demo);
+    }
+    Ok(())
+}
+
+/// FORMAT.md 5.3: a temp entity of an unknown kind and a fixed body past the payload
+/// end are suffixes, not failures.
+fn avoided_failures_demo() -> Vec<u8> {
+    let mut demo = Demo(synthetic(&[], false));
+    demo.frame(13, 6, &message(23, &[&[20], &[1; 12]]));
+    demo.frame(13, 6, &message(37, &[&[1, 2]]));
+    demo.0.extend(synthetic(&[], false));
+    demo.0
+}
+
+#[test]
+fn avoidable_failures_are_suffixes() -> anyhow::Result<()> {
+    let demo = avoided_failures_demo();
+    let file = crate::encode(&demo, 1)?;
+    assert_eq!(stored_len(&file)?, 0);
+    assert_eq!(parts(&file)?.segments.len(), 1);
+    assert_eq!(crate::decode(&file, 1)?, demo);
+    Ok(())
+}
+
 #[test]
 fn commands_demo_is_walked() -> anyhow::Result<()> {
     let demo = commands_demo();
@@ -749,6 +810,41 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         encode_any(&entity_words)?,
         &entity_words,
         "synthetic demo with a packet of 120000 entity words, in descending order",
+    );
+    for (name, has_frames_before, bad_count, how) in [
+        (
+            "bad-frame-middle",
+            true,
+            1,
+            "a frame that fails the walk between good ones (section 3.2)",
+        ),
+        (
+            "bad-frame-first",
+            false,
+            1,
+            "a frame that fails the walk first, then good ones",
+        ),
+        (
+            "bad-frame-run",
+            true,
+            3,
+            "three frames that fail the walk between good ones",
+        ),
+    ] {
+        let demo = bad_frames_demo(has_frames_before, bad_count).0;
+        add(
+            &format!("{name}.normal.mvdz"),
+            encode_any(&demo)?,
+            &demo,
+            how,
+        );
+    }
+    let avoided = avoided_failures_demo();
+    add(
+        "avoided-failures.normal.mvdz",
+        encode_any(&avoided)?,
+        &avoided,
+        "a temp entity of kind 20 and a command 37 past its payload end, coded as suffixes (section 5.3)",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))

@@ -2,11 +2,13 @@ package mvdz
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -49,15 +51,39 @@ func TestEncodeVectors(test *testing.T) {
 }
 
 // A walk that fails stores the segment: here a player info cut short.
+// FORMAT.md 3.2: only a frame that fails the walk is stored.
 func TestFailedWalkIsStored(test *testing.T) {
-	demo := []byte{0, 6, 2, 0, 0, 0, svcPlayerInfo, 0}
-	file, err := encode(demo)
-	if err != nil {
-		test.Fatal(err)
-	}
-	stored := appendSegment(nil, demo, 0, demo)
-	if !bytes.Equal(file[headerSize:headerSize+len(stored)], stored) {
-		test.Errorf("not stored: %x", file)
+	good := bytes.Repeat([]byte{0, demSet, 0, 0, 0, 0, 0, 0, 0, 0}, 20)
+	bad := []byte{0, 6, 2, 0, 0, 0, svcPlayerInfo, 0}
+	for _, testCase := range []struct {
+		parts   [][]byte
+		rawLens []int
+	}{
+		{[][]byte{good, bad, good}, []int{200, 8, 200}},
+		{[][]byte{bad, good}, []int{8, 200}},
+		{[][]byte{good, bad, bad, bad, good}, []int{200, 8, 8, 8, 200}},
+	} {
+		demo := bytes.Join(testCase.parts, nil)
+		file, err := encode(demo)
+		if err != nil {
+			test.Fatal(err)
+		}
+		var rawLens []int
+		for position := headerSize; binary.LittleEndian.Uint32(file[position:]) != 0; {
+			codedLen := int(binary.LittleEndian.Uint32(file[position:]))
+			rawLen := int(binary.LittleEndian.Uint32(file[position+4:]))
+			rawLens = append(rawLens, rawLen)
+			if rawLen == 8 && !bytes.Equal(file[position+lenFieldSize+segmentFieldsSize:][:codedLen], bad) {
+				test.Errorf("bad frame not stored: %x", file)
+			}
+			position += lenFieldSize + segmentFieldsSize + codedLen
+		}
+		if !slices.Equal(rawLens, testCase.rawLens) {
+			test.Errorf("got %v, want %v", rawLens, testCase.rawLens)
+		}
+		if decoded, err := decode(file); err != nil || !bytes.Equal(decoded, demo) {
+			test.Errorf("does not decode: %v", err)
+		}
 	}
 }
 

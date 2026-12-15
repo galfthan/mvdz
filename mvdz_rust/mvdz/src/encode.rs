@@ -50,7 +50,6 @@ impl Encoder {
         let mut segments = SegmentReader::new(input);
         let mut size = 0u64;
         let mut duration_ms = 0u64;
-        let mut crc32 = crc32fast::Hasher::new();
         let mut sha256 = Sha256::new();
         let count = segments_in_flight(self.max_memory, self.threads);
         loop {
@@ -58,31 +57,39 @@ impl Encoder {
             while batch.len() < count
                 && let Some(segment) = segments.next_segment()?
             {
-                size = size
-                    .checked_add(segment.raw().len() as u64)
-                    .ok_or(Error::DemoTooLarge)?;
-                duration_ms = duration_ms
-                    .checked_add(u64::from(segment.duration_ms()))
-                    .ok_or(Error::DemoTooLarge)?;
-                crc32.update(segment.raw());
-                sha256.update(segment.raw());
                 batch.push(segment);
             }
             if batch.is_empty() {
                 break;
             }
-            for result in parallel_map(batch, Segment::encode) {
-                let mut bytes = Vec::new();
-                write_segment(&mut bytes, &result?);
-                output.write_all(&bytes)?;
+            let results = parallel_map(batch.iter().collect(), Segment::encode);
+            for (index, result) in results.into_iter().enumerate() {
+                let coded = result?;
+                let segment = &batch[index];
+                if let Some(body) = &coded.body {
+                    size = size
+                        .checked_add(coded.raw_len as u64)
+                        .ok_or(Error::DemoTooLarge)?;
+                    duration_ms = duration_ms
+                        .checked_add(u64::from(coded.duration_ms))
+                        .ok_or(Error::DemoTooLarge)?;
+                    sha256.update(&segment.raw()[..coded.raw_len]);
+                    let mut bytes = Vec::new();
+                    write_segment(&mut bytes, body);
+                    output.write_all(&bytes)?;
+                }
+                if coded.raw_len < segment.raw().len() {
+                    // the segments after a moved cut were coded in vain
+                    let mut rest = segment.raw()[coded.raw_len..].to_vec();
+                    for later in &batch[index + 1..] {
+                        rest.extend_from_slice(later.raw());
+                    }
+                    segments.unread_front(&rest, segment.mode(), coded.body.is_none());
+                    break;
+                }
             }
         }
-        let trailer = Trailer::new(
-            size,
-            duration_ms,
-            crc32.finalize(),
-            sha256.finalize().into(),
-        );
+        let trailer = Trailer::new(size, duration_ms, sha256.finalize().into());
         output.write_all(&trailer.bytes())?;
         Ok(output.flush()?)
     }

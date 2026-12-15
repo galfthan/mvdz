@@ -34,6 +34,33 @@ pub(crate) enum Field {
     Plain,
 }
 
+impl Field {
+    /// FORMAT.md 4.2: the contexts the walk forms.
+    fn context_count(self) -> usize {
+        const AXIS: usize = (2 * 16 + 15) * 24 + 23 + 1;
+        match self {
+            Self::Header | Self::EntityFrame | Self::StatIndex | Self::Kind => 1,
+            Self::Length => 3,
+            Self::Mask | Self::Channel => 4,
+            Self::Sound => 8,
+            Self::TempOrigin => 15,
+            Self::Player | Self::Gap | Self::Bits | Self::StatValue | Self::SoundOrigin => 256,
+            Self::More => 258,
+            Self::Type | Self::Flags => 512,
+            Self::User => 1024,
+            Self::PlayerOrigin
+            | Self::PlayerAngle
+            | Self::EntityOrigin
+            | Self::EntityAngle
+            | Self::UserAngle => AXIS,
+            Self::Frame => 2048,
+            Self::UserByte => 2560,
+            Self::Time | Self::Command => 4096,
+            Self::Plain => 1 << 16,
+        }
+    }
+}
+
 pub(crate) struct Coder<'a, const IS_ENCODE: bool> {
     fallback: [Row; Field::Plain as usize + 256],
     models: [Vec<Row>; Field::Plain as usize + 1],
@@ -72,14 +99,14 @@ impl<'a> Coder<'a, false> {
 impl<'a, const IS_ENCODE: bool> Coder<'a, IS_ENCODE> {
     #[inline(always)]
     pub(crate) fn symbol(&mut self, field: Field, context: usize, source: u8) -> Result<u8> {
-        let (context, index) = if matches!(field, Field::Plain) {
-            (
-                (context as u32).wrapping_mul(0x9e37_79b1) as usize >> 18,
-                field as usize + (context & 255),
-            )
+        let index = if matches!(field, Field::Plain) {
+            field as usize + (context & 255)
         } else {
-            (context, field as usize)
+            field as usize
         };
+        if context >= field.context_count() {
+            return corrupt("context");
+        }
         let rows = &mut self.models[field as usize];
         if context >= rows.len() {
             rows.try_reserve(context + 1 - rows.len())

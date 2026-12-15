@@ -64,7 +64,8 @@ fn structure_rules() -> anyhow::Result<()> {
     refused(&edited.build(), "dropped segment", is_corrupt);
     let mut edited = file_parts.clone();
     edited.segments.swap(1, 2);
-    refused(&edited.build(), "swapped segments", is_corrupt);
+    // no CRC-32 covers the whole demo: segments in another order decode in that order
+    assert!(readers_agree(&edited.build(), "swapped segments").is_some());
     let mut edited = file_parts.clone();
     edited.segments.insert(1, file_parts.segments[1].clone());
     refused(&edited.build(), "repeated segment", is_corrupt);

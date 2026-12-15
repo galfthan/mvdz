@@ -35,11 +35,11 @@ also specify the exact file to write. Test vectors are in `vectors/`.
 ```
 file    := "MVDZ" | 1 u32 | segment* | trailer
 segment := len u32 | raw_len u32 | duration_ms u32 | crc32 u32 | coded[len]
-trailer := 0 u32 | size u64 | duration_ms u64 | crc32 u32 | sha256[32]
+trailer := 0 u32 | size u64 | duration_ms u64 | sha256[32]
 ```
 
 Read the first eight bytes and require both magic and version. The next
-u32 starts a segment if nonzero, the 56-byte trailer otherwise. Both
+u32 starts a segment if nonzero, the 52-byte trailer otherwise. Both
 lengths of a segment obey `1 <= len <= raw_len <= 262144`. Check bounds
 before allocating. A file with no segments decodes to the empty string.
 
@@ -50,8 +50,8 @@ before allocating. A file with no segments decodes to the empty string.
   been written (sections 5 to 7), then check the range end.
 * Check each segment's CRC-32 over its raw bytes before releasing them.
   Concatenate the raw bytes in file order. Check that their total length
-  equals `size`, their CRC-32 equals the trailer CRC-32 and EOF follows
-  the trailer immediately. No successful end of demo before these checks.
+  equals `size` and EOF follows the trailer immediately. No successful
+  end of demo before these checks.
 
 | mode | coord size | entity angle size |
 |---|---:|---:|
@@ -62,7 +62,7 @@ before allocating. A file with no segments decodes to the empty string.
 The encoder writes demo time in milliseconds per segment, their sum in
 the trailer, and the 32 digest bytes of SHA-256 of the entire demo.
 Duration and SHA-256 are claims and need not be checked. Reading the
-last 56 bytes alone cannot verify a file.
+last 52 bytes alone cannot verify a file.
 
 ## 3. Canonical encoding and cuts
 
@@ -101,20 +101,23 @@ updating the candidate on the way as follows.
    first announces a mode, use it for this and following segments.
    Stop before any later frame announcing a mode other than the
    current one. Also stop at the first missing or incomplete frame.
-2. If any frames were taken, they alone form the segment. Its duration
-   is the sum of their time bytes. Try the walk with the current mode.
-3. Otherwise store bytes up to the first positive offset in the window
-   starting eight consecutive whole frames, or the whole window if none.
-   Duration is zero, mode unchanged. The search uses only the length
-   rules of 3.1, including for the eighth frame.
+2. Walk the frames taken with the current mode. If the walk fails in a
+   frame after the first, keep only the frames before it and walk them
+   again. The frames kept form the segment. Its duration is the sum of
+   their time bytes.
+3. If no frame was taken, or the walk fails in the first frame, store
+   bytes up to the first positive offset in the window starting eight
+   consecutive whole frames, or the whole window if none. Duration is
+   zero, mode as in step 1. The search uses only the length rules of
+   3.1, including for the eighth frame.
 4. Advance by the raw length and refill the window. Repeat from step 1.
 
 The encoder follows the decoder, taking the symbols to encode from
-the source, using the differences specified below. A walk that would
-overrun its frame, fails a layout rule, or does not end a payload at
-its source length fails for the entire segment. Store on failure, or
-if the mode byte and range bytes together are at least `raw_len`.
-Otherwise write the mode and range bytes. Every segment is decoded
+the source, using the differences specified below. A walk fails in a
+frame that it would overrun, that fails a layout rule, or whose payload
+does not end at its source length. Store a segment if the mode byte and
+range bytes together are at least `raw_len`. Otherwise write the mode
+and range bytes. Every segment is decoded
 and compared with its input before being written. A disagreement is
 an encoder error. An I/O or resource error is a failure, never EOF.
 
@@ -184,6 +187,25 @@ for the field, then `bits(8)`. Only levels reached are updated. The
 Plain field has a separate fallback row per preceding plain byte (5.1).
 Fallback and ordinary rows never share counts.
 
+The walk forms contexts below these counts. A reader may refuse others.
+
+| count | fields |
+|---:|---|
+| 1 | Header, EntityFrame, StatIndex, Kind |
+| 3 | Length |
+| 4 | Mask, Channel |
+| 8 | Sound |
+| 15 | TempOrigin |
+| 258 | More |
+| 256 | Player, Gap, Bits, StatValue, SoundOrigin |
+| 512 | Type, Flags |
+| 1024 | User |
+| 1152 | PlayerOrigin, PlayerAngle, EntityOrigin, EntityAngle, UserAngle |
+| 2048 | Frame |
+| 2560 | UserByte |
+| 4096 | Time, Command |
+| 65536 | Plain |
+
 ### 4.3 Signed residuals
 
 ```
@@ -224,9 +246,9 @@ past its end is an error. The encoder reads those same bytes in order.
   opaque suffix and every small field assigned to `plain`.
 
 ```
-context = low(32, history * 0x9E3779B1) >> 18
+context = low(16, history)
 value = byte(Plain, context)      // fallback row indexed by low(8, history)
-history = low(32, (history << 8) | value)
+history = low(16, (history << 8) | value)
 ```
 
 ### 5.2 Frames
@@ -286,13 +308,15 @@ The encoder chooses the next command as follows.
 1. At the exact payload end choose 0.
 2. For kind 7 choose 1 only when the next 29 bytes in this payload
    form a usercmd record as defined in 7.4.
-3. For any other kind choose the next byte when listed in 5.4.
+3. For any other kind choose the next byte when listed in 5.4, unless
+   its body has a fixed length and ends past the payload end, or it is
+   23 and the byte after it is above 13.
 4. Otherwise choose 255. Encode the entire remaining payload, starting
    at that byte, as its three-byte length and plain bytes. This includes
    source commands 0 and 255. No end symbol follows this suffix.
 
 A command with a known layout runs as specified. In particular a short
-body for a known command fails the encoding attempt for the segment.
+body for a known command fails the walk in that frame (3.2).
 The decoder never needs to know what a suffix contains.
 
 ### 5.4 Ordinary command bodies
@@ -384,7 +408,8 @@ plain(popcount(flags & 0x0CC0))        // model, skin, effects, weapon frame
 ```
 
 Timestamps advance on every record. Player times are relative to the
-segment. The product in the scaled prediction fits signed 32 bits.
+segment. Only two-byte fields scale, so that the product fits signed
+32 bits.
 
 ### 7.2 Packet entities
 
@@ -397,7 +422,7 @@ previous = 512
 loop:
     low_byte = delta(Gap, follower[previous], low(8, previous))
     follower[previous] = low(8, low_byte - previous)
-    high = byte(Bits, bits_history[low_byte] + 256 * (low_byte == 0))
+    high = byte(Bits, bits_history[low_byte])
     word = low_byte | (high << 8)
     if word == 0: return
     number = word & 511
@@ -512,13 +537,15 @@ may have returned a verified prefix when it reports failure.
 * Use checked output spans. Never allocate from the trailer size. Add
   raw lengths without overflow in 64 bits. A reader needs at most one
   coded and one raw buffer per active segment besides bounded models
-  and walk state. The file imposes no segment count allocation.
+  and walk state. The models are the 87,720 context rows of 4.2 and
+  283 fallback rows. The file imposes no segment count allocation.
 * Every completed frame, ordinary command, hidden record or entity
   iteration advances the output. The only other command symbols end
   the payload. There are at most `raw_len` byte symbols per valid segment.
   The four reserved length bytes pay for either an end or a suffix marker
   and three length symbols. Each byte can make at most one insertion in
-  each of two rows. A row has at most 256 entries. Its total is at most
+  each of two rows, so a segment holds at most `2 * raw_len` row
+  entries. A row has at most 256 entries. Its total is at most
   twice the raw length, below the normalized range. Stop immediately
   on a failed read or write, including a failed loop step.
 * Form high bits and shifts in unsigned types. Use the signed value
@@ -526,7 +553,7 @@ may have returned a verified prefix when it reports failure.
   -2^31 without signed negation. A time sum within a segment fits i32
   since a frame is at least six bytes. The encoder refuses size or
   duration totals beyond u64.
-* CRCs detect damage. They do not authenticate the file. Compute a
+* Segment CRCs detect damage. They do not authenticate the file. Compute a
   trusted digest over the reconstructed demo if needed. The decoded
   bytes can still contain untrusted game commands and control bytes.
 * Match the manifest size and SHA-256 for each valid vector. Refuse all

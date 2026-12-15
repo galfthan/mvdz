@@ -29,7 +29,6 @@ fn trailer_describes_the_demo() -> anyhow::Result<()> {
             .map(u64::from)
             .sum();
         assert_eq!(Duration::from_millis(segment_durations), trailer.duration());
-        assert_eq!(trailer.crc32(), crc32fast::hash(&demo));
         assert_eq!(*trailer.sha256(), <[u8; 32]>::from(Sha256::digest(&demo)));
         assert_eq!(trailer.bytes(), file[file.len() - TRAILER_SIZE..]);
         assert_eq!(parts(&file)?.trailer, trailer);
@@ -53,10 +52,9 @@ fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     assert!(file_parts.segments.len() >= 3);
     assert_eq!(file_parts.build(), file);
     #[expect(clippy::type_complexity, reason = "a table of named edits")]
-    let cases: [(&str, fn(&Trailer) -> Trailer); 3] = [
+    let cases: [(&str, fn(&Trailer) -> Trailer); 2] = [
         ("size + 1", |trailer| with_size(trailer, trailer.size() + 1)),
         ("size - 1", |trailer| with_size(trailer, trailer.size() - 1)),
-        ("crc", |trailer| with_crc32(trailer, trailer.crc32() ^ 1)),
     ];
     for (what, edit) in cases {
         let mut edited = file_parts.clone();
@@ -75,12 +73,9 @@ fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     let mut trailing = file.clone();
     trailing.push(0);
     assert!(readers_agree(&trailing, "trailing byte").is_none());
-    let mut edited = file_parts.clone();
+    let mut edited = file_parts;
     edited.segments.pop();
     assert!(readers_agree(&edited.build(), "dropped segment").is_none());
-    let mut edited = file_parts;
-    edited.segments.swap(1, 2);
-    assert!(readers_agree(&edited.build(), "swapped segments").is_none());
     let mut other_version = file.clone();
     other_version[4] = 2;
     assert_matches!(

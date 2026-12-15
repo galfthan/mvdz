@@ -3,14 +3,17 @@
 
 use crate::error::{Error, Result, corrupt};
 use crate::math::{bucket, grid_from_f32_bits, grid_to_f32_bits};
-use crate::protocol::{DEM_MULTIPLE, DEM_SET, SVC_PACKET_ENTITIES, SVC_PLAYER_INFO};
+use crate::protocol::{
+    DEM_MULTIPLE, DEM_SET, SVC_PACKET_ENTITIES, SVC_PLAYER_INFO, SVC_TEMP_ENTITY,
+};
 use crate::range::{Coder, Field};
 
+/// On failure, also the offset of the frame that failed.
 pub(crate) fn walk<const IS_ENCODE: bool>(
     raw: &mut [u8],
     mode: u8,
     coder: &mut Coder<'_, IS_ENCODE>,
-) -> Result<()> {
+) -> std::result::Result<(), (usize, Error)> {
     let mut state = State {
         follower: vec![0; 513],
         bits_history: vec![0; 256],
@@ -22,49 +25,16 @@ pub(crate) fn walk<const IS_ENCODE: bool>(
         angle_size: if mode == 2 { 2 } else { 1 },
         ..State::default()
     };
+    let raw_len = raw.len();
     let mut input = raw;
     let mut last_type = 0;
     let mut last_time = 0;
     while !input.is_empty() {
+        let frame_start = raw_len - input.len();
         let mut frame = Walk { rest: input, coder };
-        last_time = frame.byte(
-            Field::Time,
-            usize::from(last_type) + 256 * usize::from(last_time & 15),
-        )?;
-        last_type = frame.byte(
-            Field::Type,
-            usize::from(last_type) + 256 * usize::from(last_time != 0),
-        )?;
-        state.time += i32::from(last_time);
-        let kind = last_type & 7;
-        if kind == DEM_SET {
-            frame.plain(&mut state, 8)?;
-            input = frame.rest;
-            continue;
-        }
-        if !(1..=6).contains(&kind) {
-            return corrupt("frame type");
-        }
-        let is_hidden = kind == DEM_MULTIPLE && frame.word(Field::Mask, 0, 4)? == 0;
-        let kind = if is_hidden { 7 } else { usize::from(kind) };
-        let length = frame.take(4)?;
-        let limit = if IS_ENCODE {
-            let len = u32::from_le_bytes([length[0], length[1], length[2], length[3]]);
-            frame
-                .rest
-                .len()
-                .checked_sub(len as usize)
-                .ok_or(Error::Corrupt("payload length"))?
-        } else {
-            0
-        };
-        let before = frame.rest.len();
-        frame.payload(&mut state, kind, usize::from(last_type >> 3), limit)?;
-        if IS_ENCODE && frame.rest.len() != limit {
-            return corrupt("short command");
-        }
-        let len = before - frame.rest.len();
-        length.copy_from_slice(&(len as u32).to_le_bytes());
+        frame
+            .frame(&mut state, &mut last_type, &mut last_time)
+            .map_err(|error| (frame_start, error))?;
         input = frame.rest;
     }
     Ok(())
@@ -85,7 +55,7 @@ struct State {
     last_player: u8,
     last_user: usize,
     last_header: u8,
-    history: u32,
+    history: u16,
     point: [u32; 3],
 }
 
@@ -124,6 +94,46 @@ struct Walk<'a, 'b, 'c, const IS_ENCODE: bool> {
 }
 
 impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
+    /// FORMAT.md 5.2
+    fn frame(&mut self, state: &mut State, last_type: &mut u8, last_time: &mut u8) -> Result<()> {
+        *last_time = self.byte(
+            Field::Time,
+            usize::from(*last_type) + 256 * usize::from(*last_time & 15),
+        )?;
+        *last_type = self.byte(
+            Field::Type,
+            usize::from(*last_type) + 256 * usize::from(*last_time != 0),
+        )?;
+        state.time += i32::from(*last_time);
+        let kind = *last_type & 7;
+        if kind == DEM_SET {
+            return self.plain(state, 8);
+        }
+        if !(1..=6).contains(&kind) {
+            return corrupt("frame type");
+        }
+        let is_hidden = kind == DEM_MULTIPLE && self.word(Field::Mask, 0, 4)? == 0;
+        let kind = if is_hidden { 7 } else { usize::from(kind) };
+        let length = self.take(4)?;
+        let limit = if IS_ENCODE {
+            let len = u32::from_le_bytes([length[0], length[1], length[2], length[3]]);
+            self.rest
+                .len()
+                .checked_sub(len as usize)
+                .ok_or(Error::Corrupt("payload length"))?
+        } else {
+            0
+        };
+        let before = self.rest.len();
+        self.payload(state, kind, usize::from(*last_type >> 3), limit)?;
+        if IS_ENCODE && self.rest.len() != limit {
+            return corrupt("short command");
+        }
+        let len = before - self.rest.len();
+        length.copy_from_slice(&(len as u32).to_le_bytes());
+        Ok(())
+    }
+
     fn payload(
         &mut self,
         state: &mut State,
@@ -140,7 +150,7 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
                     .len()
                     .checked_sub(limit)
                     .ok_or(Error::Corrupt("short command"))?;
-                next_command(&self.rest[..len], kind)
+                next_command(&self.rest[..len], kind, state.coord_size)
             } else {
                 0
             };
@@ -188,14 +198,12 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
                     *value = self.delta(Field::StatValue, usize::from(index), *value)?;
                 }
                 6 => self.sound(state)?,
-                23 => self.temp_entity(state)?,
-                1 | 27 | 28 | 34 | 35 => {}
-                14 | 36 => self.plain(state, 3)?,
-                19 => self.plain(state, 2 + 3 * state.coord_size)?,
-                24 | 32 | 44 => self.plain(state, 1)?,
-                37 | 38 => self.plain(state, 5)?,
-                39 | 53 => self.plain(state, 2)?,
-                _ => return corrupt("command"),
+                SVC_TEMP_ENTITY => self.temp_entity(state)?,
+                _ => {
+                    let len =
+                        body_len(command, state.coord_size).ok_or(Error::Corrupt("command"))?;
+                    self.plain(state, len)?;
+                }
             }
         }
     }
@@ -227,7 +235,7 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
                 (Field::PlayerAngle, 2)
             };
             let mut prediction = track.velocity;
-            if size == 2 && player.interval != 0 && player.interval != interval {
+            if size == 2 && player.interval != 0 {
                 prediction = prediction * interval.min(32767) / player.interval;
             }
             self.axis(
@@ -253,7 +261,7 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
             *last = low.wrapping_sub(previous as u8);
             let high = self.byte(
                 Field::Bits,
-                usize::from(state.bits_history[usize::from(low)]) + 256 * usize::from(low == 0),
+                usize::from(state.bits_history[usize::from(low)]),
             )?;
             let word = u16::from_le_bytes([low, high]);
             if word == 0 {
@@ -332,7 +340,7 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
 
     fn temp_entity(&mut self, state: &mut State) -> Result<()> {
         let kind = self.byte(Field::Kind, 0)?;
-        if kind > 13 {
+        if kind > MAX_TEMP_ENTITY_KIND {
             return corrupt("unsupported field");
         }
         if matches!(kind, 2 | 12) {
@@ -451,7 +459,7 @@ impl<'a, const IS_ENCODE: bool> Walk<'a, '_, '_, IS_ENCODE> {
             *byte = self
                 .coder
                 .symbol(Field::Plain, state.history as usize, *byte)?;
-            state.history = state.history << 8 | u32::from(*byte);
+            state.history = state.history << 8 | u16::from(*byte);
         }
         Ok(())
     }
@@ -498,7 +506,10 @@ fn width(value: i32) -> usize {
 
 const USERCMD_HEADER: [u8; 6] = [23, 0, 0, 0, 1, 0];
 
-fn next_command(rest: &[u8], kind: usize) -> u8 {
+const MAX_TEMP_ENTITY_KIND: u8 = 13;
+
+/// FORMAT.md 5.3: 255 also for a body that would fail on the bytes ahead.
+fn next_command(rest: &[u8], kind: usize, coord_size: usize) -> u8 {
     let Some(&command) = rest.first() else {
         return 0;
     };
@@ -512,8 +523,25 @@ fn next_command(rest: &[u8], kind: usize) -> u8 {
                 .all(|bits| grid_from_f32_bits(u32::from_le_bytes(*bits)).is_some());
         return if is_usercmd { 1 } else { 255 };
     }
+    let is_walkable = match command {
+        6 | SVC_PLAYER_INFO | SVC_PACKET_ENTITIES | 48 => true,
+        SVC_TEMP_ENTITY => rest
+            .get(1)
+            .is_some_and(|&kind| kind <= MAX_TEMP_ENTITY_KIND),
+        _ => body_len(command, coord_size).is_some_and(|len| len < rest.len()),
+    };
+    if is_walkable { command } else { 255 }
+}
+
+/// FORMAT.md 5.4: the commands with a body of fixed length, all plain bytes but 3.
+fn body_len(command: u8, coord_size: usize) -> Option<usize> {
     match command {
-        1 | 3 | 6 | 14 | 19 | 23 | 24 | 27 | 28 | 32 | 34..=39 | 42 | 44 | 47 | 48 | 53 => command,
-        _ => 255,
+        1 | 27 | 28 | 34 | 35 => Some(0),
+        24 | 32 | 44 => Some(1),
+        3 | 39 | 53 => Some(2),
+        14 | 36 => Some(3),
+        37 | 38 => Some(5),
+        19 => Some(2 + 3 * coord_size),
+        _ => None,
     }
 }

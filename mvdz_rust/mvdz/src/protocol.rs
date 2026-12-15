@@ -4,6 +4,7 @@ use crate::fields::read_u32;
 
 pub(crate) const DEM_SET: u8 = 2;
 pub(crate) const DEM_MULTIPLE: u8 = 3;
+pub(crate) const SVC_TEMP_ENTITY: u8 = 23;
 pub(crate) const SVC_PLAYER_INFO: u8 = 42;
 pub(crate) const SVC_PACKET_ENTITIES: u8 = 47;
 

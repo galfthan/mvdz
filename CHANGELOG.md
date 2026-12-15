@@ -12,8 +12,10 @@ from 1,424).
   context row, the field's fallback row, then eight bits.
 * One pass over the input: segments of whole frames, at most 256 KiB, cut
   where the coordinate width changes; unframed bytes are stored. Every
-  segment is decoded and compared before it is written.
-* An 8-byte header and a 56-byte trailer (size, duration, CRC-32, SHA-256)
+  segment is decoded and compared before it is written. A frame the walk
+  cannot code ends the segment before it and is stored alone, up to the
+  next frames.
+* An 8-byte header and a 52-byte trailer (size, duration, SHA-256)
   replace the 60-byte header; `Trailer::read` (Rust) and `ReadTrailer` (Go)
   read it from a seekable file.
 * Go: `Encoder.Encode` takes an `io.Reader`; `ErrNotMVD`, `ErrInputChanged` and

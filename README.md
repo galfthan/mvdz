@@ -3,9 +3,9 @@
 > Lossless compression of QuakeWorld MVD demos
 
 - **Small**: a fifth of the raw demo, a third of its gzip.
-- **Lossless**: exact original bytes, checked by CRC-32.
+- **Lossless**: exact original bytes, checked by a CRC-32 per segment.
 - **Streaming**: decodes in order as it arrives, segments in parallel.
-- **Self-describing**: size, duration and SHA-256 in a 56-byte trailer.
+- **Self-describing**: size, duration and SHA-256 in a 52-byte trailer.
 - **Low memory**: never holds the whole demo.
 - **Specified**: [FORMAT.md](FORMAT.md), with test vectors in `vectors/`.
 - **Implementations**: [Rust](mvdz_rust/README.md), [Go](mvdz_go/README.md), [C](mvdz_c/README.md).

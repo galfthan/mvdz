@@ -33,7 +33,6 @@ pub struct Decoder<R: Read> {
     failure: Option<Error>,
     threads: usize,
     max_memory: u64,
-    demo_crc32: crc32fast::Hasher,
 }
 
 impl<R: Read> Decoder<R> {
@@ -58,7 +57,6 @@ impl<R: Read> Decoder<R> {
             failure: None,
             threads: thread_count(0),
             max_memory: DEFAULT_MAX_MEMORY,
-            demo_crc32: crc32fast::Hasher::new(),
         })
     }
 
@@ -124,7 +122,6 @@ impl<R: Read> Decoder<R> {
                         break;
                     };
                     self.raw_total = total;
-                    self.demo_crc32.update(&raw);
                     self.ready.push_back(raw);
                 }
                 Err(error) => {
@@ -144,10 +141,8 @@ impl<R: Read> Decoder<R> {
             if can_finish {
                 self.fill(TRAILER_SIZE)?;
                 let trailer = parse_trailer(&self.partial_block)?;
-                if trailer.size() != self.raw_total
-                    || self.demo_crc32.clone().finalize() != trailer.crc32()
-                {
-                    return corrupt("demo size or checksum");
+                if trailer.size() != self.raw_total {
+                    return corrupt("demo size");
                 }
                 if read_up_to(&mut self.input, &mut [0])? != 0 {
                     return corrupt("trailing bytes");

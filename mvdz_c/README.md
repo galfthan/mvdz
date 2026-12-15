@@ -73,7 +73,7 @@ Build it with the library: `cc -std=c99 -Imvdz_c hello.c mvdz_c/mvdz.c -o hello`
 In memory: a `read` that copies from a buffer, a `write` that appends to one.
 `tests/test.c` has both (`read_bytes_from`, `collect_segment`).
 
-- `write` receives a segment after its CRC-32 is checked. The whole-demo checks come
+- `write` receives a segment after its CRC-32 is checked. The demo size check comes
   after the last segment, so an error can follow segments already written: discard them.
 - Errors: `MVDZ_NOT_MVDZ`, `MVDZ_UNSUPPORTED_VERSION`, `MVDZ_CORRUPT` (`message` is the
   rule of FORMAT.md that was broken; a read that ends early is "incomplete file"),

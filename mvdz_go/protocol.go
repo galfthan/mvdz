@@ -7,6 +7,7 @@ import "encoding/binary"
 const (
 	demSet            = 2
 	demMultiple       = 3
+	svcTempEntity     = 23
 	svcPlayerInfo     = 42
 	svcPacketEntities = 47
 )
