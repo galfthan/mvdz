@@ -11,7 +11,8 @@ scope, variable lifespan, `1 << N` bit constants, `_` between words of constant 
 - C99. No VLAs, no compiler extensions, no macros beyond include guards, no dependencies
   beyond the C library. No platform code in the library.
 - Unity build: `mvdz.c` includes the modules in dependency order. Every function and
-  object outside `mvdz.h` is `static`; `nm mvdz.o` shows `mvdz_decode` only.
+  object outside `mvdz.h` is `static`; `nm mvdz.o` shows `mvdz_decode` and
+  `mvdz_encode` only.
 - File order: constants and types, prototypes of the file's private functions, then the
   functions, callers before callees. A function of a later module is declared where it
   is called (`walk` in `segment.c`).
@@ -25,8 +26,8 @@ scope, variable lifespan, `1 << N` bit constants, `_` between words of constant 
   (`memcpy`, `snprintf`); a struct that is filled in last (`localtime_r`). A function
   takes its own struct before both.
 - No global mutable state.
-- The library holds neither the file nor the demo: the file comes in through
-  `mvdz_read`, the demo goes out through `mvdz_write`, a segment at a time.
+- The library holds neither the file nor the demo: the input comes in through
+  `mvdz_read`, the output goes out through `mvdz_write`, a segment at a time.
 
 ## Safety
 

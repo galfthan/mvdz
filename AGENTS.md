@@ -6,8 +6,8 @@ MVD demos (`.mvd`, Quake 1). An `.mvdz` file decodes back to the exact original 
 The project consists of the format specification (`FORMAT.md`) with its test vectors
 (`vectors/`), a Rust workspace (`mvdz_rust/`: library `mvdz/` with fuzz targets in
 `mvdz/fuzz/`, command-line tool `mvdz_cli/`), a Go package (`mvdz_go/`, standard library
-only; `gofmt`, `go vet`, `go test`), a C99 decoder (`mvdz_c/`, no dependencies; `make
-test`) and benchmarks (`benchmarks/`, `BENCHMARKS.md`, `scripts/`). The Rust and Go
+only; `gofmt`, `go vet`, `go test`), a C99 encoder and decoder (`mvdz_c/`, no dependencies;
+`make test`) and benchmarks (`benchmarks/`, `BENCHMARKS.md`, `scripts/`). The Rust, Go and C
 encoders write the same bytes.
 
 ## Before working on a task

@@ -1,23 +1,26 @@
 # mvdz_c
 
-MVDZ decoder in C99 for QuakeWorld clients and servers. Decoder only, one thread, no
-dependencies beyond the C library. It reads the file and writes the demo through two
-callbacks and holds neither. Files are written with the Rust or Go tool.
+MVDZ encoder and decoder in C99 for QuakeWorld clients and servers. One thread, no
+dependencies beyond the C library. Both read their input and write their output through
+two callbacks and hold neither. The encoder writes the same files as the Rust and Go
+tools.
 
 ## API
 
 ```c
 #include "mvdz.h"
 
-/* supplies the file in order: fills buffer with len bytes and returns the count, less
-   than len only at the end of the file */
+/* supplies the input in order: fills buffer with len bytes and returns the count, less
+   than len only at the end */
 typedef size_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
 
-/* receives the demo in order, a segment of at most 256 KiB at a time; segment is
-   valid during the call; returning false stops the decoding (MVDZ_STOPPED) */
+/* receives the output in order, a segment at a time; segment is valid during the
+   call; returning false stops (MVDZ_STOPPED) */
 typedef bool (*mvdz_write)(void *context, const uint8_t *segment, size_t segment_len);
 
 mvdz_error mvdz_decode(mvdz_read read, void *read_context, mvdz_write write,
+                       void *write_context);
+mvdz_error mvdz_encode(mvdz_read read, void *read_context, mvdz_write write,
                        void *write_context);
 
 typedef struct mvdz_error {
@@ -26,14 +29,14 @@ typedef struct mvdz_error {
 } mvdz_error;
 
 typedef enum mvdz_error_kind {
-    MVDZ_OK, MVDZ_CORRUPT, MVDZ_MEMORY_LIMIT, MVDZ_NOT_MVDZ, MVDZ_STOPPED,
-    MVDZ_UNSUPPORTED_VERSION
+    MVDZ_OK, MVDZ_CORRUPT, MVDZ_INTERNAL, MVDZ_MEMORY_LIMIT, MVDZ_NOT_MVDZ,
+    MVDZ_STOPPED, MVDZ_UNSUPPORTED_VERSION
 } mvdz_error_kind;
 ```
 
 ## Example
 
-`hello.mvdz` to `hello.mvd`:
+`hello.mvdz` to `hello.mvd` (`mvdz_encode` with the same callbacks goes the other way):
 
 ```c
 #include "mvdz.h"
@@ -79,10 +82,14 @@ In memory: a `read` that copies from a buffer, a `write` that appends to one.
   rule of FORMAT.md that was broken; a read that ends early is "incomplete file"),
   `MVDZ_MEMORY_LIMIT` (`malloc` failed), `MVDZ_STOPPED` (`write` returned false).
 - The trailer's duration and SHA-256 are not checked (FORMAT.md 2).
+- `mvdz_encode` accepts any bytes and writes the header, each segment, then the trailer.
+  Every segment is decoded and compared before it is written (`MVDZ_INTERNAL` if not).
+  `read` cannot report an error: on a read error end the input, then discard the file.
+  One thread; the Rust and Go encoders also code segments in parallel.
 - No global state: calls from several threads are independent.
-- Memory, all from `malloc`: two segment buffers, the walk state and the models of one
-  segment. The segment size bounds it on any input; the sample demos decode in under
-  3 MiB of RSS.
+- Memory, all from `malloc`: the segment buffers (two to decode, four to encode), the
+  walk state and the models of one segment. The segment size bounds it on any input; the
+  sample demos decode in under 4 MiB of RSS and encode in about 4 MiB.
 
 ## Build and test
 
@@ -90,21 +97,23 @@ In memory: a `read` that copies from a buffer, a `write` that appends to one.
 make mvdz.o               # the library: one compiler call
 make test                 # unit tests + ../vectors, warnings as errors
 make test SANITIZE=1      # ASan + UBSan
-make fuzz                 # clang, libFuzzer, corpus seeded from ../vectors
+make fuzz                 # clang, libFuzzer: decode, then encode; corpora from ../vectors
 MVDZ_TEST_DATA=$PWD/../testdata \
 MVDZ_REFERENCE_CLI=$PWD/../mvdz_rust/target/release/mvdz make test-demos
 make mvdz_bench           # for scripts/bench_cli.sh: MVDZ=mvdz_c/mvdz_bench
 make format-check         # clang-format
 ```
 
-`make test-demos` compresses each `sample/*.mvd` with the Rust tool, decodes it here
-and compares. `scripts/bench_cli.sh` compresses only the files missing from WORKDIR:
+`make test` also encodes the demo of each valid vector and compares the file with the
+vector. `make test-demos` compresses each `sample/*.mvd` with the Rust tool and here,
+compares the files, decodes here and compares the demos. `scripts/bench_cli.sh` compresses only the files missing from WORKDIR:
 fill it with the Rust tool first; the 4-thread row repeats the 1-thread one.
 
 Without make (MSVC): `cl /W3 tests\test.c /Fe:test.exe`, then `test.exe ..\vectors`.
 
 ## Layout
 
-One `.c` per module, the names of `mvdz_rust/mvdz/src/` and `mvdz_go/`, each holding
-what decoding reaches: `error fields math format crc32 range walker segment decode`. `tests/test.c` includes `mvdz.c` to reach the statics;
-`tests/sha256.c` is for the vectors' digests only.
+One `.c` per module, the names of `mvdz_rust/mvdz/src/` and `mvdz_go/`,
+in dependency order: `error fields math format crc32 sha256 range walker segment protocol
+decode encode`. The walk and the range coder run in both directions. `tests/test.c`
+includes `mvdz.c` to reach the statics.

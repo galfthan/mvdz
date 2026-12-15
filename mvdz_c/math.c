@@ -43,3 +43,24 @@ static uint32_t grid_to_f32_bits(uint16_t grid) {
     uint32_t fraction = (product << (24 - width)) & 0x7fffff;
     return (is_negative ? UINT32_C(1) << 31 : 0) | exponent << 23 | fraction;
 }
+
+/* The inverse of grid_to_f32_bits, FORMAT.md 7.4; false for -0.0, NaN, +180 and anything else
+ * off the grid. */
+static bool grid_from_f32_bits(uint32_t angle_bits, uint16_t *grid) {
+    /* The float is significand * 2^(exponent - 150): 8192 times it is significand >> shift. */
+    enum { SHIFT_BIAS = 150 - 13 };
+    uint32_t exponent = angle_bits >> 23 & 255;
+    if (exponent > SHIFT_BIAS) {
+        return false;
+    }
+    uint32_t shift = SHIFT_BIAS - exponent;
+    uint32_t significand = (angle_bits & 0x7fffff) | UINT32_C(1) << 23;
+    uint16_t grid_magnitude = shift < 32 ? (uint16_t)((significand >> shift) / 45) : 0;
+    uint16_t candidate =
+        angle_bits >> 31 != 0 ? (uint16_t)(0x10000u - grid_magnitude) : grid_magnitude;
+    if (grid_to_f32_bits(candidate) != angle_bits) {
+        return false;
+    }
+    *grid = candidate;
+    return true;
+}

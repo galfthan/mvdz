@@ -40,7 +40,7 @@ details, for the previous format: [BENCHMARKS.md](BENCHMARKS.md).
 | --------------------------- | ------ | ------ |
 | [Rust](mvdz_rust/README.md) | yes    | yes    |
 | [Go](mvdz_go/README.md)     | yes    | yes    |
-| [C](mvdz_c/README.md)       | no     | yes    |
+| [C](mvdz_c/README.md)       | yes    | yes    |
 
 ## FAQ
 

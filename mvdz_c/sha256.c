@@ -1,41 +1,61 @@
-/* SHA-256 (FIPS 180-4) for the digests of the vectors; the library needs none. */
+/* SHA-256 (FIPS 180-4) of the demo, for the trailer. */
 
-static uint32_t rotate_right(uint32_t value, uint32_t count);
+enum { SHA256_BLOCK_SIZE = 64, SHA256_LEN_SIZE = 8 };
+
+typedef struct sha256_hash {
+    uint32_t state[8];
+    uint8_t block[SHA256_BLOCK_SIZE];
+    size_t block_len;
+    uint64_t len;
+} sha256_hash;
+
 static void sha256_block(uint32_t *state, const uint8_t *block);
+static uint32_t rotate_right(uint32_t value, uint32_t count);
 
-static void sha256(const uint8_t *data, size_t len, uint8_t *digest) {
-    enum { BLOCK_SIZE = 64, LEN_SIZE = 8 };
-    uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    size_t position = 0;
-    for (; len - position >= BLOCK_SIZE; position += BLOCK_SIZE) {
-        sha256_block(state, data + position);
-    }
-    /* the rest, 0x80, zeros, then the bit length: one or two blocks */
-    uint8_t padded[2 * BLOCK_SIZE] = {0};
-    size_t rest_len = len - position;
-    if (rest_len != 0) {
-        memcpy(padded, data + position, rest_len);
-    }
-    padded[rest_len] = 0x80;
-    size_t padded_len = rest_len + 1 + LEN_SIZE <= BLOCK_SIZE ? BLOCK_SIZE : 2 * BLOCK_SIZE;
-    uint64_t bit_len = (uint64_t)len * 8;
-    for (uint32_t index = 0; index < LEN_SIZE; index++) {
-        padded[padded_len - 1 - index] = (uint8_t)(bit_len >> (8 * index));
-    }
-    for (size_t offset = 0; offset < padded_len; offset += BLOCK_SIZE) {
-        sha256_block(state, padded + offset);
-    }
-    for (uint32_t index = 0; index < 8; index++) {
-        digest[4 * index] = (uint8_t)(state[index] >> 24);
-        digest[4 * index + 1] = (uint8_t)(state[index] >> 16);
-        digest[4 * index + 2] = (uint8_t)(state[index] >> 8);
-        digest[4 * index + 3] = (uint8_t)state[index];
+static void sha256_start(sha256_hash *hash) {
+    static const uint32_t initial[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    memcpy(hash->state, initial, sizeof initial);
+    hash->block_len = 0;
+    hash->len = 0;
+}
+
+static void sha256_update(sha256_hash *hash, const uint8_t *data, size_t len) {
+    hash->len += len;
+    for (size_t position = 0; position < len;) {
+        size_t count = SHA256_BLOCK_SIZE - hash->block_len;
+        count = count < len - position ? count : len - position;
+        memcpy(hash->block + hash->block_len, data + position, count);
+        hash->block_len += count;
+        position += count;
+        if (hash->block_len == SHA256_BLOCK_SIZE) {
+            sha256_block(hash->state, hash->block);
+            hash->block_len = 0;
+        }
     }
 }
 
-static uint32_t rotate_right(uint32_t value, uint32_t count) {
-    return value >> count | value << (32 - count);
+/* The rest, 0x80, zeros, then the bit length: one or two blocks. */
+static void sha256_finish(sha256_hash *hash, uint8_t *digest) {
+    uint8_t padded[2 * SHA256_BLOCK_SIZE] = {0};
+    size_t rest_len = hash->block_len;
+    memcpy(padded, hash->block, rest_len);
+    padded[rest_len] = 0x80;
+    size_t padded_len = rest_len + 1 + SHA256_LEN_SIZE <= SHA256_BLOCK_SIZE ? SHA256_BLOCK_SIZE
+                                                                            : 2 * SHA256_BLOCK_SIZE;
+    uint64_t bit_len = hash->len * 8;
+    for (uint32_t index = 0; index < SHA256_LEN_SIZE; index++) {
+        padded[padded_len - 1 - index] = (uint8_t)(bit_len >> (8 * index));
+    }
+    for (size_t offset = 0; offset < padded_len; offset += SHA256_BLOCK_SIZE) {
+        sha256_block(hash->state, padded + offset);
+    }
+    for (uint32_t index = 0; index < 8; index++) {
+        digest[4 * index] = (uint8_t)(hash->state[index] >> 24);
+        digest[4 * index + 1] = (uint8_t)(hash->state[index] >> 16);
+        digest[4 * index + 2] = (uint8_t)(hash->state[index] >> 8);
+        digest[4 * index + 3] = (uint8_t)hash->state[index];
+    }
 }
 
 static void sha256_block(uint32_t *state, const uint8_t *block) {
@@ -83,4 +103,8 @@ static void sha256_block(uint32_t *state, const uint8_t *block) {
     for (uint32_t index = 0; index < 8; index++) {
         state[index] += working[index];
     }
+}
+
+static uint32_t rotate_right(uint32_t value, uint32_t count) {
+    return value >> count | value << (32 - count);
 }

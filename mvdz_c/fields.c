@@ -17,3 +17,8 @@ static void put_le_uint32(uint8_t *field, uint32_t value) {
     field[2] = (uint8_t)(value >> 16);
     field[3] = (uint8_t)(value >> 24);
 }
+
+static void put_le_uint64(uint8_t *field, uint64_t value) {
+    put_le_uint32(field, (uint32_t)value);
+    put_le_uint32(field + 4, (uint32_t)(value >> 32));
+}

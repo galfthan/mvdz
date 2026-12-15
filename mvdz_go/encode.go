@@ -67,7 +67,8 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 				}
 			}
 			if rawLens[index] < len(segment.raw) {
-				// The segments after a moved cut were coded in vain.
+				// The later segments of the batch were coded in vain: they are cut
+				// again from here.
 				rest := segment.raw[rawLens[index]:]
 				for _, later := range batch[index+1:] {
 					rest = append(rest[:len(rest):len(rest)], later.raw...)

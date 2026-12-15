@@ -4,25 +4,30 @@
 
 **Format change: a new, minimal format.** Files of earlier release candidates
 are refused (version 1 is reused: rc formats are not numbered), and this
-version's files are refused by them. FORMAT.md is rewritten (about 540 lines,
-from 1,424).
+version's files are refused by them. FORMAT.md is rewritten (560 lines, from
+1,424).
 
 * One adaptive range coder per segment replaces the rANS streams, the file
   models, the stream tables and LZ77. Every byte symbol uses one rule: its
-  context row, the field's fallback row, then eight bits.
+  context row, the field's fallback row, then eight bits. Plain bytes take
+  their row from the two plain bytes before them; entity bits from the
+  previous bits of the same low byte.
 * One pass over the input: segments of whole frames, at most 256 KiB, cut
   where the coordinate width changes; unframed bytes are stored. Every
   segment is decoded and compared before it is written. A frame the walk
   cannot code ends the segment before it and is stored alone, up to the
   next frames.
-* An 8-byte header and a 52-byte trailer (size, duration, SHA-256)
-  replace the 60-byte header; `Trailer::read` (Rust) and `ReadTrailer` (Go)
-  read it from a seekable file.
+* An 8-byte header and a 52-byte trailer (size, duration, SHA-256) replace
+  the 60-byte header; a CRC-32 per segment, none over the whole demo.
+  `Trailer::read` (Rust) and `ReadTrailer` (Go) read the trailer from a
+  seekable file.
+* C: an encoder, `mvdz_encode`, next to `mvdz_decode`: one thread, the same
+  files as Rust and Go. `mvdz_decode` has no `max_memory` parameter; memory
+  is bounded by the format.
 * Go: `Encoder.Encode` takes an `io.Reader`; `ErrNotMVD`, `ErrInputChanged` and
-  `ErrMemoryLimit` are gone, any input is encoded. C: `mvdz_decode` has no
-  `max_memory` parameter; memory is bounded by the format.
-* About 9 % larger files than rc.4 on the sample demos (0.209 of raw), and
-  slower decoding.
+  `ErrMemoryLimit` are gone, any input is encoded.
+* The sample demos compress to 0.210 of raw (35,902,286 bytes from
+  170,678,286).
 
 ## 1.0.0-rc.4
 

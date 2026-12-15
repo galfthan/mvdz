@@ -79,7 +79,7 @@ impl Encoder {
                     output.write_all(&bytes)?;
                 }
                 if coded.raw_len < segment.raw().len() {
-                    // the segments after a moved cut were coded in vain
+                    // the later segments of the batch were coded in vain: cut again from here
                     let mut rest = segment.raw()[coded.raw_len..].to_vec();
                     for later in &batch[index + 1..] {
                         rest.extend_from_slice(later.raw());

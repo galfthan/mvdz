@@ -5,8 +5,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#include "sha256.c"
-
 enum { MAX_LINE_LEN = 1024, HEX_SHA256_SIZE = 2 * SHA256_SIZE + 1 };
 
 typedef struct file_bytes {
@@ -35,9 +33,12 @@ static void test_vector(const char *vectors_directory, char *line);
 static void test_decode_stops(const char *vectors_directory);
 static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t *file,
                                size_t file_len);
+static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
+                        const file_bytes *file);
+static void test_encode_stops(void);
 static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len);
-static bool collect_segment(void *context, const uint8_t *segment, size_t segment_len);
-static bool refuse_segment(void *context, const uint8_t *segment, size_t segment_len);
+static bool collect_segment(void *context, const uint8_t *bytes, size_t len);
+static bool refuse_segment(void *context, const uint8_t *bytes, size_t len);
 static void expect(bool is_passing, const char *format, ...);
 static file_bytes read_file(const char *directory, const char *name);
 static void hex_sha256(const uint8_t *data, size_t len, char *hex);
@@ -54,6 +55,7 @@ int main(int argument_count, char **arguments) {
     test_header();
     test_vectors(vectors_directory);
     test_decode_stops(vectors_directory);
+    test_encode_stops();
     if (failure_count != 0) {
         printf("FAILED: %d\n", failure_count);
         return 1;
@@ -134,6 +136,16 @@ static void test_grid_angles(void) {
         uint32_t bits = grid_to_f32_bits(cases[index].grid);
         expect(bits == cases[index].expected, "grid_to_f32_bits(%u) = %#x, want %#x",
                (unsigned)cases[index].grid, (unsigned)bits, (unsigned)cases[index].expected);
+        uint16_t grid = 0;
+        expect(grid_from_f32_bits(bits, &grid) && grid == cases[index].grid,
+               "grid_from_f32_bits(%#x) = %u", (unsigned)bits, (unsigned)grid);
+    }
+    /* -0.0, 1.0, NaN and +180 are off the grid */
+    static const uint32_t off_grid[] = {0x80000000, 0x3f800000, 0x7fc00000, 0x43340000};
+    for (size_t index = 0; index < sizeof off_grid / sizeof off_grid[0]; index++) {
+        uint16_t grid;
+        expect(!grid_from_f32_bits(off_grid[index], &grid), "grid_from_f32_bits(%#x)",
+               (unsigned)off_grid[index]);
     }
 }
 
@@ -153,13 +165,13 @@ static void test_range_coder(void) {
     expect(error.kind == MVDZ_CORRUPT && strcmp(error.message, "range state") == 0,
            "three state bytes");
     error = range_coder_start(&coder, zeros, 4);
-    error = range_coder_symbol(&coder, FIELD_TIME, 0, &first);
+    error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &first);
     expect(error.kind == MVDZ_CORRUPT && strcmp(error.message, "range input") == 0,
            "a missing byte: %s", error.message != NULL ? error.message : "ok");
     range_coder_start(&coder, zeros, 5);
-    error = range_coder_symbol(&coder, FIELD_TIME, 0, &first);
+    error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &first);
     if (error.kind == MVDZ_OK) {
-        error = range_coder_symbol(&coder, FIELD_TIME, 0, &second);
+        error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &second);
     }
     if (error.kind == MVDZ_OK) {
         error = range_coder_finish(&coder);
@@ -254,6 +266,7 @@ static void test_vector(const char *vectors_directory, char *line) {
         bool is_equal = demo_size == strtoul(size_column, NULL, 10) && strcmp(hex, outcome) == 0;
         expect(is_equal, "%s: got %lu bytes with SHA-256 %s, want %s bytes with %s", name,
                (unsigned long)demo_size, hex, size_column, outcome);
+        test_encode(name, demo, demo_size, &file);
     }
     free(demo);
     free(file.data);
@@ -267,6 +280,36 @@ static void test_decode_stops(const char *vectors_directory) {
     expect(error.kind == MVDZ_STOPPED && call_count == 1, "stop: kind %d after %d calls",
            (int)error.kind, call_count);
     free(file.data);
+}
+
+/* The demo encodes to the vector, but for the hand-made one, and decodes back. */
+static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
+                        const file_bytes *file) {
+    file_bytes encoded = {NULL, 0};
+    bytes_input input = {demo, demo_size, 0};
+    mvdz_error error = mvdz_encode(read_bytes_from, &input, collect_segment, &encoded);
+    expect(error.kind == MVDZ_OK, "%s: encode: %s", name, error.message);
+    bool is_hand_made = strcmp(name, "framed-as-stored.mvdz") == 0;
+    bool is_equal = encoded.len == file->len && memcmp(encoded.data, file->data, file->len) == 0;
+    expect(is_hand_made || is_equal, "%s: encoded to %lu bytes, not the %lu of the vector", name,
+           (unsigned long)encoded.len, (unsigned long)file->len);
+    uint8_t *decoded;
+    size_t decoded_size;
+    error = decode_whole(&decoded, &decoded_size, encoded.data, encoded.len);
+    bool is_round_trip = error.kind == MVDZ_OK && decoded_size == demo_size &&
+                         (demo_size == 0 || memcmp(decoded, demo, demo_size) == 0);
+    expect(is_round_trip, "%s: encoded file does not decode back", name);
+    free(decoded);
+    free(encoded.data);
+}
+
+static void test_encode_stops(void) {
+    static const uint8_t demo[10] = {0, 2};
+    int call_count = 0;
+    bytes_input input = {demo, sizeof demo, 0};
+    mvdz_error error = mvdz_encode(read_bytes_from, &input, refuse_segment, &call_count);
+    expect(error.kind == MVDZ_STOPPED && call_count == 1, "encode stop: kind %d after %d calls",
+           (int)error.kind, call_count);
 }
 
 /* The demo as one buffer, freed with free(); NULL after an error. */
@@ -296,23 +339,23 @@ static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     return count;
 }
 
-static bool collect_segment(void *context, const uint8_t *segment, size_t segment_len) {
+static bool collect_segment(void *context, const uint8_t *bytes, size_t len) {
     file_bytes *collected = context;
-    uint8_t *data = realloc(collected->data, collected->len + segment_len);
+    uint8_t *data = realloc(collected->data, collected->len + len);
     if (data == NULL) {
         return false;
     }
-    memcpy(data + collected->len, segment, segment_len);
+    memcpy(data + collected->len, bytes, len);
     collected->data = data;
-    collected->len += segment_len;
+    collected->len += len;
     return true;
 }
 
-static bool refuse_segment(void *context, const uint8_t *segment, size_t segment_len) {
+static bool refuse_segment(void *context, const uint8_t *bytes, size_t len) {
     int *call_count = context;
     (*call_count)++;
-    (void)segment;
-    (void)segment_len;
+    (void)bytes;
+    (void)len;
     return false;
 }
 
@@ -358,7 +401,11 @@ static file_bytes read_file(const char *directory, const char *name) {
 
 static void hex_sha256(const uint8_t *data, size_t len, char *hex) {
     uint8_t digest[SHA256_SIZE];
-    sha256(data, len, digest);
+    sha256_hash hash;
+    sha256_start(&hash);
+    sha256_update(&hash, data, len / 3);
+    sha256_update(&hash, data + len / 3, len - len / 3);
+    sha256_finish(&hash, digest);
     for (uint32_t index = 0; index < SHA256_SIZE; index++) {
         snprintf(hex + 2 * index, 3, "%02x", (unsigned)digest[index]);
     }

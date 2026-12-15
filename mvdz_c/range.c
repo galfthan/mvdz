@@ -1,4 +1,5 @@
-/* One adaptive range stream per segment, FORMAT.md 4. */
+/* One adaptive range stream per segment, FORMAT.md 4. The same code runs in both directions:
+ * encoding takes each symbol from source, decoding ignores source and returns the symbol read. */
 
 /* Model families, never serialized: the order is free. */
 typedef enum field {
@@ -49,10 +50,16 @@ typedef struct row {
     uint16_t capacity;
 } row;
 
-/* The decoder's interval: value is the offset from its low end. */
+/* The coder state of FORMAT.md 4.1: value is the encoder's low word, or the decoder's offset
+ * from low. The encoder counts output past output_capacity without keeping it: such a segment
+ * is stored anyway. */
 typedef struct interval {
+    bool is_encode;
     const uint8_t *input;
     size_t input_len;
+    uint8_t *output;
+    size_t output_len;
+    size_t output_capacity;
     uint32_t value;
     uint32_t width;
 } interval;
@@ -68,13 +75,17 @@ typedef struct range_coder {
     interval interval;
 } range_coder;
 
+static void range_coder_reset(range_coder *coder);
 static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_t context,
-                                     uint8_t *symbol);
+                                     uint8_t source, uint8_t *symbol);
 static uint32_t context_count(field field_id);
-static mvdz_error row_code(row *current, range_coder *coder, bool *is_hit, uint8_t *symbol);
+static mvdz_error row_code(row *current, range_coder *coder, uint8_t source, bool *is_hit,
+                           uint8_t *symbol);
 static mvdz_error row_add(row *current, range_coder *coder, uint8_t symbol);
-static mvdz_error interval_bits(interval *state, uint32_t count, uint32_t *bits);
+static mvdz_error interval_bits(interval *state, uint32_t count, uint32_t source, uint32_t *bits);
 static mvdz_error interval_narrow(interval *state, uint32_t offset, uint32_t width);
+static void interval_carry(interval *state);
+static void interval_push(interval *state, uint8_t byte);
 
 static mvdz_error new_range_coder(range_coder *coder) {
     memset(coder, 0, sizeof *coder);
@@ -96,9 +107,7 @@ static mvdz_error range_coder_start(range_coder *coder, const uint8_t *body, siz
     if (body_len < 4) {
         return corrupt("range state");
     }
-    memset(coder->rows, 0, coder->row_total * sizeof *coder->rows);
-    memset(coder->fallback, 0, sizeof coder->fallback);
-    coder->entry_len = 0;
+    range_coder_reset(coder);
     coder->interval.value = (uint32_t)body[0] << 24 | (uint32_t)body[1] << 16 |
                             (uint32_t)body[2] << 8 | (uint32_t)body[3];
     coder->interval.width = UINT32_MAX;
@@ -107,18 +116,44 @@ static mvdz_error range_coder_start(range_coder *coder, const uint8_t *body, siz
     return ok();
 }
 
-static mvdz_error range_coder_finish(const range_coder *coder) {
-    if (coder->interval.value != 0 || coder->interval.input_len != 0) {
+/* Empties the models and starts encoding into output. */
+static void range_coder_start_encode(range_coder *coder, uint8_t *output, size_t output_capacity) {
+    range_coder_reset(coder);
+    coder->interval.is_encode = true;
+    coder->interval.output = output;
+    coder->interval.output_capacity = output_capacity;
+    coder->interval.width = UINT32_MAX;
+}
+
+/* Ends the encoder's range bytes with its low word, or checks the decoder's end. */
+static mvdz_error range_coder_finish(range_coder *coder) {
+    interval *state = &coder->interval;
+    if (state->is_encode) {
+        for (uint32_t shift = 32; shift != 0; shift -= 8) {
+            interval_push(state, (uint8_t)(state->value >> (shift - 8)));
+        }
+        return ok();
+    }
+    if (state->value != 0 || state->input_len != 0) {
         return corrupt("range end");
     }
     return ok();
 }
 
+static void range_coder_reset(range_coder *coder) {
+    memset(coder->rows, 0, coder->row_total * sizeof *coder->rows);
+    memset(coder->fallback, 0, sizeof coder->fallback);
+    coder->entry_len = 0;
+    memset(&coder->interval, 0, sizeof coder->interval);
+}
+
 /* FORMAT.md 4.3 */
 static mvdz_error range_coder_residual(range_coder *coder, field field_id, uint32_t context,
-                                       int32_t *residual) {
+                                       int32_t source, int32_t *residual) {
+    uint32_t source_magnitude = magnitude(source);
     uint8_t symbol;
-    mvdz_error error = range_coder_symbol(coder, field_id, context, &symbol);
+    mvdz_error error =
+        range_coder_symbol(coder, field_id, context, (uint8_t)bucket(source), &symbol);
     if (error.kind != MVDZ_OK) {
         return error;
     }
@@ -131,10 +166,10 @@ static mvdz_error range_coder_residual(range_coder *coder, field field_id, uint3
     }
     uint32_t count = (symbol - 1u) / 2;
     uint32_t value;
-    error = interval_bits(&coder->interval, count < 16 ? count : 16, &value);
+    error = interval_bits(&coder->interval, count < 16 ? count : 16, source_magnitude, &value);
     if (error.kind == MVDZ_OK && count > 16) {
         uint32_t high;
-        error = interval_bits(&coder->interval, count - 16, &high);
+        error = interval_bits(&coder->interval, count - 16, source_magnitude >> 16, &high);
         value |= high << 16;
     }
     if (error.kind != MVDZ_OK) {
@@ -150,7 +185,7 @@ static mvdz_error range_coder_residual(range_coder *coder, field field_id, uint3
 
 /* FORMAT.md 4.2: the context row, the field's fallback row, then eight bits. */
 static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_t context,
-                                     uint8_t *symbol) {
+                                     uint8_t source, uint8_t *symbol) {
     uint32_t fallback_index = (uint32_t)field_id;
     if (field_id == FIELD_PLAIN) {
         fallback_index += context & 255;
@@ -161,7 +196,7 @@ static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_
     row *current = &coder->rows[coder->row_offsets[field_id] + context];
     bool is_hit;
     uint8_t found;
-    mvdz_error error = row_code(current, coder, &is_hit, &found);
+    mvdz_error error = row_code(current, coder, source, &is_hit, &found);
     if (error.kind != MVDZ_OK) {
         return error;
     }
@@ -170,10 +205,10 @@ static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_
         return ok();
     }
     row *fallback = &coder->fallback[fallback_index];
-    error = row_code(fallback, coder, &is_hit, &found);
+    error = row_code(fallback, coder, source, &is_hit, &found);
     if (error.kind == MVDZ_OK && !is_hit) {
         uint32_t bits;
-        error = interval_bits(&coder->interval, 8, &bits);
+        error = interval_bits(&coder->interval, 8, source, &bits);
         found = (uint8_t)bits;
         if (error.kind == MVDZ_OK) {
             error = row_add(fallback, coder, found);
@@ -223,7 +258,8 @@ static uint32_t context_count(field field_id) {
     return counts[field_id];
 }
 
-static mvdz_error row_code(row *current, range_coder *coder, bool *is_hit, uint8_t *symbol) {
+static mvdz_error row_code(row *current, range_coder *coder, uint8_t source, bool *is_hit,
+                           uint8_t *symbol) {
     if (current->total == 0) {
         *is_hit = false;
         return ok();
@@ -235,7 +271,9 @@ static mvdz_error row_code(row *current, range_coder *coder, bool *is_hit, uint8
     for (uint32_t index = 0; index < current->len; index++) {
         uint32_t frequency = entries[index] >> 8;
         uint32_t end = start + frequency;
-        if (state->value < unit * end) {
+        bool is_found =
+            state->is_encode ? (uint8_t)entries[index] == source : state->value < unit * end;
+        if (is_found) {
             mvdz_error error = interval_narrow(state, unit * start, unit * frequency);
             if (error.kind != MVDZ_OK) {
                 return error;
@@ -289,10 +327,10 @@ static mvdz_error row_add(row *current, range_coder *coder, uint8_t symbol) {
     return ok();
 }
 
-/* bits(count) of FORMAT.md 4.1: count is at most 16. */
-static mvdz_error interval_bits(interval *state, uint32_t count, uint32_t *bits) {
+/* bits(count) of FORMAT.md 4.1: count is at most 16. The encoder codes the low bits of source. */
+static mvdz_error interval_bits(interval *state, uint32_t count, uint32_t source, uint32_t *bits) {
     uint32_t unit = state->width >> count;
-    uint32_t value = state->value / unit;
+    uint32_t value = state->is_encode ? source & ((UINT32_C(1) << count) - 1) : state->value / unit;
     if (value >= UINT32_C(1) << count) {
         return corrupt("range bits");
     }
@@ -304,12 +342,26 @@ static mvdz_error interval_bits(interval *state, uint32_t count, uint32_t *bits)
 }
 
 static mvdz_error interval_narrow(interval *state, uint32_t offset, uint32_t width) {
-    state->value -= offset;
-    if (state->value >= width) {
-        return corrupt("range interval");
+    if (state->is_encode) {
+        uint32_t low = state->value + offset;
+        if (low < offset) {
+            interval_carry(state);
+        }
+        state->value = low;
+    } else {
+        state->value -= offset;
+        if (state->value >= width) {
+            return corrupt("range interval");
+        }
     }
     state->width = width;
     while (state->width < MIN_WIDTH) {
+        if (state->is_encode) {
+            interval_push(state, (uint8_t)(state->value >> 24));
+            state->value <<= 8;
+            state->width <<= 8;
+            continue;
+        }
         if (state->input_len == 0) {
             return corrupt("range input");
         }
@@ -319,4 +371,24 @@ static mvdz_error interval_narrow(interval *state, uint32_t offset, uint32_t wid
         state->width <<= 8;
     }
     return ok();
+}
+
+/* Adds the carry of the low word to the output bytes. Output past the capacity is useless. */
+static void interval_carry(interval *state) {
+    if (state->output_len > state->output_capacity) {
+        return;
+    }
+    for (size_t index = state->output_len; index-- > 0;) {
+        state->output[index]++;
+        if (state->output[index] != 0) {
+            return;
+        }
+    }
+}
+
+static void interval_push(interval *state, uint8_t byte) {
+    if (state->output_len < state->output_capacity) {
+        state->output[state->output_len] = byte;
+    }
+    state->output_len++;
 }

@@ -1,4 +1,5 @@
-/* The walk, FORMAT.md 5 to 7: it fills a segment in demo order from the range stream. */
+/* The walk, FORMAT.md 5 to 7, in both directions: encoding reads the symbols from the segment,
+ * decoding fills the segment from the range stream. */
 
 enum {
     DEM_SET = 2,
@@ -11,6 +12,8 @@ enum {
     SVC_PACKET_ENTITIES = 47,
     SVC_DELTA_PACKET_ENTITIES = 48,
     USERCMD_HEADER_SIZE = 6,
+    USERCMD_SIZE = 29,
+    MAX_TEMP_ENTITY_KIND = 13,
     MAX_INTERVAL = 32767
 };
 
@@ -44,7 +47,9 @@ typedef struct walker {
     uint8_t *raw;
     size_t raw_len;
     size_t position;
+    size_t frame_start; /* of the frame being walked, where a failed walk failed */
     range_coder *coder;
+    bool is_encode;
     uint32_t coord_size;
     uint32_t angle_size;
     int32_t time;
@@ -62,7 +67,7 @@ typedef struct walker {
     uint32_t point[3];
 } walker;
 
-static mvdz_error walker_payload(walker *state, uint32_t kind, uint32_t target);
+static mvdz_error walker_payload(walker *state, uint32_t kind, uint32_t target, size_t payload_end);
 static mvdz_error walker_body(walker *state, uint8_t command, uint32_t target);
 static mvdz_error walker_player(walker *state);
 static mvdz_error walker_entities(walker *state);
@@ -80,21 +85,26 @@ static mvdz_error walker_byte(walker *state, field field_id, uint32_t context, u
 static mvdz_error walker_delta(walker *state, field field_id, uint32_t context, uint8_t previous,
                                uint8_t *value);
 static mvdz_error walker_take(walker *state, size_t len, uint8_t **bytes);
+static uint8_t next_command(const uint8_t *rest, size_t rest_len, uint32_t kind,
+                            uint32_t coord_size);
+static bool body_len(uint8_t command, uint32_t coord_size, size_t *len);
 static int32_t difference(uint32_t value, uint32_t prediction, uint32_t size);
 static uint32_t popcount(uint32_t value);
 
-/* FORMAT.md 5.2: fills raw from the coder, the walker's state reset first. */
+/* FORMAT.md 5.2: codes raw, or fills it from the coder, the walker's state reset first. */
 static mvdz_error walk(walker *state, uint8_t *raw, size_t raw_len, uint8_t mode,
                        range_coder *coder) {
     memset(state, 0, sizeof *state);
     state->raw = raw;
     state->raw_len = raw_len;
     state->coder = coder;
+    state->is_encode = coder->interval.is_encode;
     state->coord_size = mode == 0 ? 2 : 4;
     state->angle_size = mode == 2 ? 2 : 1;
     uint8_t last_type = 0;
     uint8_t last_time = 0;
     while (state->position < state->raw_len) {
+        state->frame_start = state->position;
         mvdz_error error =
             walker_byte(state, FIELD_TIME, last_type + 256u * (last_time & 15u), &last_time);
         if (error.kind == MVDZ_OK) {
@@ -132,23 +142,43 @@ static mvdz_error walk(walker *state, uint8_t *raw, size_t raw_len, uint8_t mode
             return error;
         }
         size_t start = state->position;
-        error = walker_payload(state, kind, last_type >> 3);
+        size_t payload_end = 0;
+        if (state->is_encode) {
+            uint32_t payload_len = le_uint32(length);
+            if (payload_len > state->raw_len - start) {
+                return corrupt("payload length");
+            }
+            payload_end = start + payload_len;
+        }
+        error = walker_payload(state, kind, last_type >> 3, payload_end);
         if (error.kind != MVDZ_OK) {
             return error;
+        }
+        if (state->is_encode && state->position != payload_end) {
+            return corrupt("short command");
         }
         put_le_uint32(length, (uint32_t)(state->position - start));
     }
     return ok();
 }
 
-/* FORMAT.md 5.3 */
-static mvdz_error walker_payload(walker *state, uint32_t kind, uint32_t target) {
+/* FORMAT.md 5.3. The encoder reads up to payload_end. */
+static mvdz_error walker_payload(walker *state, uint32_t kind, uint32_t target,
+                                 size_t payload_end) {
     uint32_t saved = state->first[kind];
     uint32_t previous = 0;
     for (;;) {
+        uint8_t source = 0;
+        if (state->is_encode) {
+            if (state->position > payload_end) {
+                return corrupt("short command");
+            }
+            source = next_command(state->raw + state->position, payload_end - state->position, kind,
+                                  state->coord_size);
+        }
         uint8_t command;
         mvdz_error error = range_coder_symbol(state->coder, FIELD_COMMAND,
-                                              (kind * 8 + saved) * 64 + previous, &command);
+                                              (kind * 8 + saved) * 64 + previous, source, &command);
         if (error.kind != MVDZ_OK) {
             return error;
         }
@@ -159,10 +189,12 @@ static mvdz_error walker_payload(walker *state, uint32_t kind, uint32_t target) 
             return ok();
         }
         if (command == 255) {
+            size_t source_len = state->is_encode ? payload_end - state->position : 0;
             uint32_t suffix_len = 0;
             for (uint32_t index = 0; index < 3; index++) {
                 uint8_t byte;
-                error = range_coder_symbol(state->coder, FIELD_LENGTH, index, &byte);
+                error = range_coder_symbol(state->coder, FIELD_LENGTH, index,
+                                           (uint8_t)(source_len >> (8 * index)), &byte);
                 if (error.kind != MVDZ_OK) {
                     return error;
                 }
@@ -214,29 +246,11 @@ static mvdz_error walker_body(walker *state, uint8_t command, uint32_t target) {
         return walker_sound(state);
     case SVC_TEMP_ENTITY:
         return walker_temp_entity(state);
-    case 1:
-    case 27:
-    case 28:
-    case 34:
-    case 35:
-        return ok();
-    case 14:
-    case 36:
-        return walker_plain(state, 3);
-    case 19:
-        return walker_plain(state, 2 + 3 * (size_t)state->coord_size);
-    case 24:
-    case 32:
-    case 44:
-        return walker_plain(state, 1);
-    case 37:
-    case 38:
-        return walker_plain(state, 5);
-    case 39:
-    case 53:
-        return walker_plain(state, 2);
-    default:
-        return corrupt("command");
+    default: {
+        size_t len;
+        return body_len(command, state->coord_size, &len) ? walker_plain(state, len)
+                                                          : corrupt("command");
+    }
     }
 }
 
@@ -392,7 +406,7 @@ static mvdz_error walker_temp_entity(walker *state) {
     if (error.kind != MVDZ_OK) {
         return error;
     }
-    if (kind > 13) {
+    if (kind > MAX_TEMP_ENTITY_KIND) {
         return corrupt("unsupported field");
     }
     if (kind == 2 || kind == 12) {
@@ -475,15 +489,28 @@ static mvdz_error walker_value(walker *state, field field_id, uint32_t context, 
                                uint32_t prediction, uint32_t *value, int32_t *residual) {
     uint8_t *bytes;
     mvdz_error error = walker_take(state, size, &bytes);
-    int32_t decoded;
-    if (error.kind == MVDZ_OK) {
-        error = range_coder_residual(state->coder, field_id, context, &decoded);
-    }
     if (error.kind != MVDZ_OK) {
         return error;
     }
     bool is_grid = field_id == FIELD_USER_ANGLE;
     uint32_t width = is_grid ? 2 : size;
+    int32_t source = 0;
+    if (state->is_encode) {
+        uint32_t source_value = 0;
+        for (uint32_t index = 0; index < size; index++) {
+            source_value |= (uint32_t)bytes[index] << (8 * index);
+        }
+        uint16_t grid;
+        if (is_grid && !grid_from_f32_bits(source_value, &grid)) {
+            return corrupt("usercmd grid");
+        }
+        source = difference(is_grid ? grid : source_value, prediction, width);
+    }
+    int32_t decoded;
+    error = range_coder_residual(state->coder, field_id, context, source, &decoded);
+    if (error.kind != MVDZ_OK) {
+        return error;
+    }
     if (decoded != difference((uint32_t)decoded, 0, width)) {
         return corrupt("residual width");
     }
@@ -502,7 +529,8 @@ static mvdz_error walker_plain(walker *state, size_t len) {
     uint8_t *bytes;
     mvdz_error error = walker_take(state, len, &bytes);
     for (size_t index = 0; index < len && error.kind == MVDZ_OK; index++) {
-        error = range_coder_symbol(state->coder, FIELD_PLAIN, state->history, &bytes[index]);
+        error = range_coder_symbol(state->coder, FIELD_PLAIN, state->history, bytes[index],
+                                   &bytes[index]);
         if (error.kind == MVDZ_OK) {
             state->history = (uint16_t)(state->history << 8 | bytes[index]);
         }
@@ -534,8 +562,9 @@ static mvdz_error walker_delta(walker *state, field field_id, uint32_t context, 
     if (state->position == state->raw_len) {
         return corrupt("byte");
     }
+    uint8_t source = state->is_encode ? (uint8_t)(state->raw[state->position] - previous) : 0;
     uint8_t symbol;
-    mvdz_error error = range_coder_symbol(state->coder, field_id, context, &symbol);
+    mvdz_error error = range_coder_symbol(state->coder, field_id, context, source, &symbol);
     if (error.kind != MVDZ_OK) {
         return error;
     }
@@ -552,6 +581,78 @@ static mvdz_error walker_take(walker *state, size_t len, uint8_t **bytes) {
     *bytes = state->raw + state->position;
     state->position += len;
     return ok();
+}
+
+/* The command the encoder chooses at the start of rest, the unread bytes of the payload,
+ * FORMAT.md 5.3: 255 also for a body that would fail on the bytes ahead. */
+static uint8_t next_command(const uint8_t *rest, size_t rest_len, uint32_t kind,
+                            uint32_t coord_size) {
+    static const uint8_t usercmd_header[USERCMD_HEADER_SIZE] = {23, 0, 0, 0, 1, 0};
+    if (rest_len == 0) {
+        return 0;
+    }
+    if (kind == HIDDEN_KIND) {
+        bool is_usercmd =
+            rest_len >= USERCMD_SIZE && memcmp(rest, usercmd_header, USERCMD_HEADER_SIZE) == 0;
+        for (uint32_t offset = 9; is_usercmd && offset < 21; offset += 4) {
+            uint16_t grid;
+            is_usercmd = grid_from_f32_bits(le_uint32(rest + offset), &grid);
+        }
+        return is_usercmd ? 1 : 255;
+    }
+    uint8_t command = rest[0];
+    size_t len;
+    bool is_walkable;
+    switch (command) {
+    case SVC_SOUND:
+    case SVC_PLAYER_INFO:
+    case SVC_PACKET_ENTITIES:
+    case SVC_DELTA_PACKET_ENTITIES:
+        is_walkable = true;
+        break;
+    case SVC_TEMP_ENTITY:
+        is_walkable = rest_len > 1 && rest[1] <= MAX_TEMP_ENTITY_KIND;
+        break;
+    default:
+        is_walkable = body_len(command, coord_size, &len) && len < rest_len;
+    }
+    return is_walkable ? command : 255;
+}
+
+/* FORMAT.md 5.4: the length of a body of fixed length, all plain bytes but command 3. */
+static bool body_len(uint8_t command, uint32_t coord_size, size_t *len) {
+    switch (command) {
+    case 1:
+    case 27:
+    case 28:
+    case 34:
+    case 35:
+        *len = 0;
+        return true;
+    case 24:
+    case 32:
+    case 44:
+        *len = 1;
+        return true;
+    case SVC_STAT_UPDATE:
+    case 39:
+    case 53:
+        *len = 2;
+        return true;
+    case 14:
+    case 36:
+        *len = 3;
+        return true;
+    case 37:
+    case 38:
+        *len = 5;
+        return true;
+    case 19:
+        *len = 2 + 3 * (size_t)coord_size;
+        return true;
+    default:
+        return false;
+    }
 }
 
 /* The signed difference of two values of size bytes. */
