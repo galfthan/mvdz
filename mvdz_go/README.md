@@ -9,15 +9,11 @@ bytes as the Rust one.
 import mvdz "github.com/vikpe/mvdz/mvdz_go"
 
 // one pass over any bytes, with a decode check per segment
-type Encoder struct {
-    MaxMemory int64 // bytes, approximate; 0: no limit, a segment per thread
-}
+type Encoder struct{}
 func (encoder Encoder) Encode(output io.Writer, input io.Reader) error
 
 // streaming: implements io.Reader
-type Reader struct {
-    MaxMemory int64 // bytes, approximate; 0: 64 MiB; at least one segment
-}
+type Reader struct{ /* unexported fields */ }
 func NewReader(input io.Reader) (*Reader, error) // reads the header
 func (reader *Reader) Read(buffer []byte) (int, error)
 
@@ -26,12 +22,13 @@ func ReadTrailer(input io.ReadSeeker) (Trailer, error)
 type Trailer struct {
     Size     uint64
     Duration time.Duration
+    CRC32    uint32            // checked by decoding
     SHA256   [sha256.Size]byte // a claim: not checked by decoding
 }
 
 var (
     ErrNotMVDZ, ErrUnsupportedVersion, ErrCorrupt error // decoding
-    ErrDemoTooLarge, ErrInternal                  error // encoding
+    ErrInternal                                   error // encoding
 )
 ```
 
@@ -80,10 +77,11 @@ func check(err error) {
 
 In memory: encode from a `bytes.Reader` into a `bytes.Buffer`, and decode with
 `io.ReadAll` on a `Reader` over a `bytes.Reader`. `ReadTrailer` gives the size,
-duration and hashes without decoding.
+duration, CRC-32 and SHA-256 without decoding.
 
-Errors are matched with `errors.Is`. Threads follow `GOMAXPROCS`. `Reader` delivers a
-segment only after its CRC-32 is checked.
+Errors are matched with `errors.Is`. Threads follow `GOMAXPROCS`, each holding one
+segment of at most 256 KiB and its models. `Reader` delivers a segment only after its
+CRC-32 is checked.
 
 ## Tests
 
@@ -95,4 +93,6 @@ go test ./...
 
 The tests read the vectors of `../vectors`. `MVDZ_TEST_DATA=<directory>` adds round
 trips of its `sample/*.mvd`; `MVDZ_REFERENCE_CLI=<path to the Rust mvdz>` checks that
-both write the same file for every vector and demo.
+both write the same file for every vector demo, damaged variants of them and every
+sample demo; `MVDZ_C_BENCH=<path to mvdz_c/mvdz_bench>` adds the C encoder to that
+comparison.

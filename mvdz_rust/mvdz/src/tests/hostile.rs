@@ -6,7 +6,7 @@ use crate::Error;
 use crate::format::*;
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
-use std::io::{Cursor, Read as _};
+use std::io::Cursor;
 use std::time::Instant;
 
 fn small_demo_and_file(has_several_segments: bool) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
@@ -64,8 +64,7 @@ fn structure_rules() -> anyhow::Result<()> {
     refused(&edited.build(), "dropped segment", is_corrupt);
     let mut edited = file_parts.clone();
     edited.segments.swap(1, 2);
-    // no CRC-32 covers the whole demo: segments in another order decode in that order
-    assert!(readers_agree(&edited.build(), "swapped segments").is_some());
+    refused(&edited.build(), "swapped segments", is_corrupt);
     let mut edited = file_parts.clone();
     edited.segments.insert(1, file_parts.segments[1].clone());
     refused(&edited.build(), "repeated segment", is_corrupt);
@@ -119,23 +118,9 @@ fn declared_sizes() -> anyhow::Result<()> {
     past_end.extend_from_slice(&u32::MAX.to_le_bytes());
     past_end.extend_from_slice(&file_parts.segments[0]);
     refused(&past_end, "segment length", is_corrupt);
-    // collecting the whole demo stops at the limit; streaming holds a few segments only
-    let (demo, file) = small_demo_and_file(true)?;
-    let max_memory = demo.len() as u64 - 1;
-    assert_eq!(
-        crate::decode::decode_with_max_memory(&file, 1, max_memory).err(),
-        Some(Error::MemoryLimit("demo size"))
-    );
-    let mut streamed = Vec::new();
-    crate::Decoder::new(Cursor::new(&file))?
-        .max_threads(1)
-        .max_memory(max_memory)
-        .read_to_end(&mut streamed)?;
-    assert!(streamed == demo);
     Ok(())
 }
 
-/// Spec review items 2-4, robustness 13.
 #[test]
 fn mutations_agree() -> anyhow::Result<()> {
     let mut rng = Rng(0x5eed);

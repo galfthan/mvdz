@@ -5,7 +5,6 @@ use crate::format::{
     HEADER_SIZE, LEN_FIELD_SIZE, SEGMENT_FIELDS_SIZE, TRAILER_SIZE, check_coded_len, check_header,
     parse_trailer,
 };
-use crate::memory::{DEFAULT_MAX_MEMORY, segments_in_flight};
 use crate::parallel::{parallel_map, thread_count};
 use crate::segment;
 use std::collections::VecDeque;
@@ -15,7 +14,17 @@ use std::io::{self, Read};
 /// logical cores.
 #[cfg(any(test, feature = "fuzz"))]
 pub(crate) fn decode(file: &[u8], max_threads: u8) -> Result<Vec<u8>> {
-    decode_with_max_memory(file, max_threads, DEFAULT_MAX_MEMORY)
+    const MAX_DEMO_SIZE: usize = 64 << 20;
+    let mut decoder = Decoder::new(file)?.max_threads(max_threads);
+    let mut demo = Vec::new();
+    while let Some(segment) = decoder.next_segment()? {
+        // the bytes decoded, not the trailer's size: a lying trailer allocates nothing
+        if demo.len() + segment.len() > MAX_DEMO_SIZE {
+            return Err(Error::MemoryLimit("demo size"));
+        }
+        demo.extend_from_slice(&segment);
+    }
+    Ok(demo)
 }
 
 /// Each segment's CRC-32 is checked before its bytes are read. The first error is sticky,
@@ -32,7 +41,7 @@ pub struct Decoder<R: Read> {
     is_done: bool,
     failure: Option<Error>,
     threads: usize,
-    max_memory: u64,
+    demo_crc32: crc32fast::Hasher,
 }
 
 impl<R: Read> Decoder<R> {
@@ -56,21 +65,15 @@ impl<R: Read> Decoder<R> {
             is_done: false,
             failure: None,
             threads: thread_count(0),
-            max_memory: DEFAULT_MAX_MEMORY,
+            demo_crc32: crc32fast::Hasher::new(),
         })
     }
 
-    /// Threads that decode segments; capped at the logical cores, 0, the default, is all of them.
+    /// Threads that decode segments, a segment each; capped at the logical cores, 0, the
+    /// default, is all of them.
     #[must_use]
     pub fn max_threads(mut self, max_threads: u8) -> Self {
         self.threads = thread_count(max_threads);
-        self
-    }
-
-    /// Approximate memory in bytes. Default 64 MiB, at least one active segment.
-    #[must_use]
-    pub fn max_memory(mut self, max_memory: u64) -> Self {
-        self.max_memory = max_memory;
         self
     }
 
@@ -101,9 +104,8 @@ impl<R: Read> Decoder<R> {
     }
 
     fn decode_batch(&mut self) -> Result<()> {
-        let count = segments_in_flight(Some(self.max_memory), self.threads);
         let mut batch = Vec::new();
-        while batch.len() < count {
+        while batch.len() < self.threads {
             match self.read_block(batch.is_empty()) {
                 Ok(Some(body)) => batch.push(body),
                 Err(WOULD_BLOCK) if batch.is_empty() => return Err(WOULD_BLOCK),
@@ -117,11 +119,9 @@ impl<R: Read> Decoder<R> {
         for result in parallel_map(batch, |body| segment::decode(&body)) {
             match result {
                 Ok(raw) => {
-                    let Some(total) = self.raw_total.checked_add(raw.len() as u64) else {
-                        self.failure = Some(Error::Corrupt("demo size"));
-                        break;
-                    };
-                    self.raw_total = total;
+                    // 2^64 bytes would take 2^46 segments
+                    self.raw_total += raw.len() as u64;
+                    self.demo_crc32.update(&raw);
                     self.ready.push_back(raw);
                 }
                 Err(error) => {
@@ -141,8 +141,10 @@ impl<R: Read> Decoder<R> {
             if can_finish {
                 self.fill(TRAILER_SIZE)?;
                 let trailer = parse_trailer(&self.partial_block)?;
-                if trailer.size() != self.raw_total {
-                    return corrupt("demo size");
+                if trailer.size() != self.raw_total
+                    || self.demo_crc32.clone().finalize() != trailer.crc32()
+                {
+                    return corrupt("demo size or checksum");
                 }
                 if read_up_to(&mut self.input, &mut [0])? != 0 {
                     return corrupt("trailing bytes");
@@ -189,26 +191,4 @@ fn read_up_to(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(filled)
-}
-
-#[cfg(any(test, feature = "fuzz"))]
-pub(crate) fn decode_with_max_memory(
-    file: &[u8],
-    max_threads: u8,
-    max_memory: u64,
-) -> Result<Vec<u8>> {
-    let mut decoder = Decoder::new(file)?
-        .max_threads(max_threads)
-        .max_memory(max_memory);
-    let mut demo = Vec::new();
-    while let Some(segment) = decoder.next_segment()? {
-        // the bytes decoded, not the trailer's size: a lying trailer allocates nothing
-        if (demo.len() + segment.len()) as u64 > max_memory {
-            return Err(Error::MemoryLimit("demo size"));
-        }
-        demo.try_reserve(segment.len())
-            .map_err(|_| Error::MemoryLimit("out of memory"))?;
-        demo.extend_from_slice(&segment);
-    }
-    Ok(demo)
 }

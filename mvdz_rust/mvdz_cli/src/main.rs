@@ -26,10 +26,10 @@ fn run() -> Result<(), ExitCode> {
 fn usage() -> ExitCode {
     eprintln!(
         "usage:
-  mvdz compress   [-j threads] [-M mebibytes]
+  mvdz compress   [-j threads]
                   [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
                   game.mvd -> game.mvdz beside it
-  mvdz decompress [-j threads] [-M mebibytes]
+  mvdz decompress [-j threads]
                   [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
                   game.mvdz -> game.mvd beside it
   mvdz info       file.mvdz...                     trailer as JSON
@@ -39,8 +39,8 @@ output is written), refuse to overwrite an existing file (-f overwrites), and
 with several files work on -j of them at once; two names where the second is
 an output (compress: *.mvdz or -; decompress: not *.mvdz) are input and
 output, as is -o. Compression accepts arbitrary bytes. Segments are at
-most 256 KiB. -j limits simultaneous workers (default all cores), -M limits
-approximate memory per file, at least one segment."
+most 256 KiB. -j limits simultaneous workers (default all cores), each
+holding a few segments."
     );
     ExitCode::from(2)
 }
@@ -48,7 +48,6 @@ approximate memory per file, at least one segment."
 #[derive(Debug)]
 struct Args {
     max_threads: u8,
-    max_memory_mebibytes: Option<u64>,
     files: Vec<String>,
     output: Option<String>,
     should_overwrite: bool,
@@ -58,7 +57,6 @@ struct Args {
 fn parse(arguments: &[String]) -> Result<Args, ExitCode> {
     let mut args = Args {
         max_threads: 0,
-        max_memory_mebibytes: None,
         files: Vec::new(),
         output: None,
         should_overwrite: false,
@@ -73,9 +71,6 @@ fn parse(arguments: &[String]) -> Result<Args, ExitCode> {
         match arg.as_str() {
             "-j" | "--threads" => {
                 args.max_threads = value()?.parse().map_err(|_| usage())?;
-            }
-            "-M" | "--memory" => {
-                args.max_memory_mebibytes = Some(value()?.parse().map_err(|_| usage())?);
             }
             "-o" | "--output" => args.output = Some(value()?),
             "-f" | "--force" => args.should_overwrite = true,
@@ -234,11 +229,16 @@ fn run_job(
     if is_existing_file && !args.should_overwrite {
         return Err(format!("{output} exists (-f overwrites)"));
     }
-    let max_memory = args.max_memory_mebibytes.map(|mebibytes| mebibytes << 20);
+    // creating the output would truncate the input
+    let is_same_file =
+        is_existing_file && std::fs::canonicalize(input).ok() == std::fs::canonicalize(output).ok();
+    if is_same_file {
+        return Err(format!("{output} is the input"));
+    }
     if should_compress {
-        compress_one(input, output, max_threads, max_memory)
+        compress_one(input, output, max_threads)
     } else {
-        decompress_one(input, output, max_threads, max_memory)
+        decompress_one(input, output, max_threads)
     }?;
     if args.should_remove_inputs && input != "-" && output != "-" {
         std::fs::remove_file(input).map_err(|error| format!("--rm: {error}"))?;
@@ -255,16 +255,8 @@ fn thread_count(max_threads: u8) -> usize {
     }
 }
 
-fn compress_one(
-    input: &str,
-    output: &str,
-    max_threads: u8,
-    max_memory: Option<u64>,
-) -> Result<(), String> {
-    let mut encoder = mvdz::Encoder::new().max_threads(max_threads);
-    if let Some(max_memory) = max_memory {
-        encoder = encoder.max_memory(max_memory);
-    }
+fn compress_one(input: &str, output: &str, max_threads: u8) -> Result<(), String> {
+    let encoder = mvdz::Encoder::new().max_threads(max_threads);
     let reader = open_input(input)?;
     try_write_with(output, |writer| {
         encoder.encode(reader, writer)?;
@@ -272,19 +264,11 @@ fn compress_one(
     })
 }
 
-fn decompress_one(
-    input: &str,
-    output: &str,
-    max_threads: u8,
-    max_memory: Option<u64>,
-) -> Result<(), String> {
+fn decompress_one(input: &str, output: &str, max_threads: u8) -> Result<(), String> {
     // segment by segment: neither the file nor the demo is held whole
     let reader = open_input(input)?;
     try_write_with(output, |writer| {
         let mut decoder = mvdz::Decoder::new(reader)?.max_threads(max_threads);
-        if let Some(max_memory) = max_memory {
-            decoder = decoder.max_memory(max_memory);
-        }
         std::io::copy(&mut decoder, writer)?;
         writer.flush()
     })
@@ -312,9 +296,10 @@ fn trailer_json(trailer: &mvdz::Trailer) -> String {
     use std::fmt::Write as _;
     // numbers and hexadecimal strings only: nothing needs escaping
     let mut json = format!(
-        "{{\"size_bytes\":{},\"duration_ms\":{},\"sha256\":\"",
+        "{{\"size_bytes\":{},\"duration_ms\":{},\"crc32\":\"{:08x}\",\"sha256\":\"",
         trailer.size(),
         trailer.duration().as_millis(),
+        trailer.crc32(),
     );
     for byte in trailer.sha256() {
         let _ = write!(json, "{byte:02x}");
@@ -365,6 +350,7 @@ mod tests {
             });
         assert_eq!(json["size_bytes"], demo.len());
         assert_eq!(json["duration_ms"], 1100);
+        assert_eq!(json["crc32"], format!("{:08x}", trailer.crc32()));
         assert_eq!(json["sha256"], sha256);
         Ok(())
     }

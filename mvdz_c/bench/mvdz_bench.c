@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static size_t read_file(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_file(void *context, uint8_t *buffer, size_t len);
 static bool write_segment(void *context, const uint8_t *segment, size_t segment_len);
 
 int main(int argument_count, char **arguments) {
@@ -58,8 +58,9 @@ int main(int argument_count, char **arguments) {
     return 0;
 }
 
-static size_t read_file(void *context, uint8_t *buffer, size_t len) {
-    return fread(buffer, 1, len, context);
+static ptrdiff_t read_file(void *context, uint8_t *buffer, size_t len) {
+    size_t count = fread(buffer, 1, len, context);
+    return ferror(context) ? -1 : (ptrdiff_t)count;
 }
 
 static bool write_segment(void *context, const uint8_t *segment, size_t segment_len) {

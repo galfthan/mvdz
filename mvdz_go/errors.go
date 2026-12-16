@@ -11,7 +11,6 @@ var (
 	ErrNotMVDZ            = errors.New("mvdz: not an MVDZ file")
 	ErrUnsupportedVersion = errors.New("mvdz: unsupported MVDZ version")
 	ErrCorrupt            = errors.New("mvdz: corrupt")
-	ErrDemoTooLarge       = errors.New("mvdz: demo too large")
 	ErrInternal           = errors.New("mvdz: internal")
 )
 

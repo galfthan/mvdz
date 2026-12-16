@@ -179,3 +179,24 @@ fn outputs_named_after_inputs() -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// Creating the output would truncate the input.
+#[test]
+fn output_equal_to_input_is_refused() -> anyhow::Result<()> {
+    let dir = temp_dir("same")?;
+    let input = dir.join("same.mvd");
+    let raw = demo("duel.normal.mvdz")?;
+    std::fs::write(&input, &raw)?;
+    let outcome = run(&[
+        Path::new("compress"),
+        Path::new("-f"),
+        Path::new("-o"),
+        &input,
+        &input,
+    ])?;
+    assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("is the input"));
+    assert_eq!(std::fs::read(&input)?, raw);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

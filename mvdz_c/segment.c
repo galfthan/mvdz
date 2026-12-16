@@ -6,7 +6,10 @@ static mvdz_error decode_segment(uint8_t *raw, uint32_t raw_len, const uint8_t *
         return ok();
     }
     uint8_t mode = coded[0];
-    if (mode > 2 || coded_len > raw_len) {
+    if (coded_len > raw_len) {
+        return corrupt("coded length");
+    }
+    if (mode > 2) {
         return corrupt("segment mode");
     }
     mvdz_error error = range_coder_start(coder, coded + 1, coded_len - 1u);

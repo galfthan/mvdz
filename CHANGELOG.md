@@ -14,16 +14,20 @@ version's files are refused by them. FORMAT.md is rewritten (560 lines, from
   previous bits of the same low byte.
 * One pass over the input: segments of whole frames, at most 256 KiB, cut
   where the coordinate width changes; unframed bytes are stored. Every
-  segment is decoded and compared before it is written. A frame the walk
-  cannot code ends the segment before it and is stored alone, up to the
-  next frames.
-* An 8-byte header and a 52-byte trailer (size, duration, SHA-256) replace
-  the 60-byte header; a CRC-32 per segment, none over the whole demo.
-  `Trailer::read` (Rust) and `ReadTrailer` (Go) read the trailer from a
-  seekable file.
+  segment is decoded and compared before it is written. A command whose
+  layout does not fit its payload starts the payload's plain suffix, so a
+  walk over whole frames never fails.
+* An 8-byte header and a 56-byte trailer (size, duration, CRC-32,
+  SHA-256) replace the 60-byte header; a CRC-32 per segment and one over
+  the whole demo. `Trailer::read` (Rust) and `ReadTrailer` (Go) read the
+  trailer from a seekable file.
+* No memory setting: Rust `max_memory` and `-M`, Go `MaxMemory` are gone.
+  Each thread holds one segment in flight. Rust `DemoTooLarge` and Go
+  `ErrDemoTooLarge` are gone. The CLI refuses an output that is its input.
 * C: an encoder, `mvdz_encode`, next to `mvdz_decode`: one thread, the same
   files as Rust and Go. `mvdz_decode` has no `max_memory` parameter; memory
-  is bounded by the format.
+  is bounded by the format. The read callback returns a `ptrdiff_t`: short
+  counts are read again, a negative count is `MVDZ_IO`.
 * Go: `Encoder.Encode` takes an `io.Reader`; `ErrNotMVD`, `ErrInputChanged` and
   `ErrMemoryLimit` are gone, any input is encoded.
 * The sample demos compress to 0.210 of raw (35,902,286 bytes from

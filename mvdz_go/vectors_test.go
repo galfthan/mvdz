@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"hash/crc32"
 	"io"
 	"math"
 	"os"
@@ -65,7 +66,7 @@ func TestReaderErrorIsSticky(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	file[len(file)-trailerSize+4] ^= 1 // the demo size
+	file[len(file)-trailerSize+20] ^= 1 // the demo CRC-32
 	reader, err := NewReader(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
@@ -74,36 +75,6 @@ func TestReaderErrorIsSticky(test *testing.T) {
 	_, secondErr := reader.Read(make([]byte, 1))
 	if len(prefix) == 0 || !errors.Is(firstErr, ErrCorrupt) || secondErr != firstErr {
 		test.Errorf("got %d bytes, then %v, then %v", len(prefix), firstErr, secondErr)
-	}
-}
-
-func TestSegmentsInFlight(test *testing.T) {
-	const threads = 4
-	for maxMemory, expected := range map[int64]int{0: threads, 1: 1, 24 << 20: 3, 1 << 40: threads} {
-		if count := segmentsInFlight(maxMemory, threads); count != expected {
-			test.Errorf("%d bytes: got %d, want %d", maxMemory, count, expected)
-		}
-	}
-}
-
-// A segment at a time gives the same demo.
-func TestReaderMaxMemory(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "duel.normal.mvdz"))
-	if err != nil {
-		test.Fatal(err)
-	}
-	demo, err := decode(file)
-	if err != nil {
-		test.Fatal(err)
-	}
-	reader, err := NewReader(bytes.NewReader(file))
-	if err != nil {
-		test.Fatal(err)
-	}
-	reader.MaxMemory = 1
-	limited, err := io.ReadAll(reader)
-	if err != nil || !bytes.Equal(limited, demo) {
-		test.Errorf("got %d bytes and %v, want %d bytes", len(limited), err, len(demo))
 	}
 }
 
@@ -136,12 +107,26 @@ func TestReadTrailer(test *testing.T) {
 	if trailer.Size != 8435 || hex.EncodeToString(trailer.SHA256[:]) != expectedSHA256 {
 		test.Errorf("got size %d and SHA-256 %x", trailer.Size, trailer.SHA256)
 	}
+	demo, err := decode(file)
+	if err != nil || trailer.CRC32 != crc32.ChecksumIEEE(demo) {
+		test.Errorf("got CRC-32 %08x, %v", trailer.CRC32, err)
+	}
+	// short files: the error category of the decoder
 	empty, err := encode(nil)
 	if err != nil {
 		test.Fatal(err)
 	}
-	if _, err := ReadTrailer(bytes.NewReader(empty[:len(empty)-1])); !errors.Is(err, ErrCorrupt) {
-		test.Errorf("a trailer over the header: got %v", err)
+	for _, fileLen := range []int{0, 3, 4, 8, 30, headerSize + trailerSize - 1} {
+		short := empty[:fileLen]
+		_, trailerErr := ReadTrailer(bytes.NewReader(short))
+		_, decodeErr := decode(short)
+		isSameCategory := false
+		for _, category := range []error{ErrNotMVDZ, ErrCorrupt} {
+			isSameCategory = isSameCategory || errors.Is(trailerErr, category) && errors.Is(decodeErr, category)
+		}
+		if !isSameCategory {
+			test.Errorf("%d bytes: got %v, decoding %v", fileLen, trailerErr, decodeErr)
+		}
 	}
 }
 
@@ -153,7 +138,7 @@ func TestTrailerDuration(test *testing.T) {
 		math.MaxUint64: math.MaxInt64,
 	}
 	for durationMs, expected := range cases {
-		block := appendTrailer(nil, 0, durationMs, make([]byte, sha256.Size))
+		block := appendTrailer(nil, 0, durationMs, 0, make([]byte, sha256.Size))
 		trailer, err := parseTrailer(block)
 		if err != nil || trailer.Duration != expected {
 			test.Errorf("%d ms: got %v and %v, want %v", durationMs, trailer.Duration, err, expected)
@@ -260,4 +245,18 @@ func (reads *smallReads) Read(buffer []byte) (int, error) {
 	count := copy(buffer[:min(len(buffer), 5)], reads.unread)
 	reads.unread = reads.unread[count:]
 	return count, nil
+}
+
+// The format bounds work per segment only: a generous bound catches a quadratic
+// decoder.
+func TestSlowRowDecodesInTime(test *testing.T) {
+	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "slow-row.normal.mvdz"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	start := time.Now()
+	demo, err := decode(file)
+	if err != nil || len(demo) != maxRawLen || time.Since(start) > 10*time.Second {
+		test.Errorf("got %d bytes in %v: %v", len(demo), time.Since(start), err)
+	}
 }

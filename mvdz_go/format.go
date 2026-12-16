@@ -13,7 +13,8 @@ import (
 // Trailer describes the demo, FORMAT.md 2.
 type Trailer struct {
 	Size     uint64
-	Duration time.Duration     // whole milliseconds; the largest Duration for a longer one
+	Duration time.Duration // whole milliseconds; the largest Duration for a longer one
+	CRC32    uint32
 	SHA256   [sha256.Size]byte // a claim of the encoder: not checked by decoding
 }
 
@@ -23,25 +24,29 @@ const (
 	lenFieldSize      = 4
 	segmentFieldsSize = 4 + 4 + 4
 	maxRawLen         = 1 << 18
-	trailerSize       = 52
+	trailerSize       = 56
 )
 
 // ReadTrailer reads the metadata at the end of a file without checking the
 // segments.
 func ReadTrailer(input io.ReadSeeker) (Trailer, error) {
 	block := make([]byte, headerSize)
-	if err := readFull(input, block); err != nil {
+	count, err := io.ReadFull(input, block)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return Trailer{}, err
 	}
-	if err := checkHeader(block); err != nil {
+	if err := checkHeader(block[:count]); err != nil {
 		return Trailer{}, err
 	}
-	position, err := input.Seek(-trailerSize, io.SeekEnd)
+	fileLen, err := input.Seek(0, io.SeekEnd)
 	if err != nil {
 		return Trailer{}, err
 	}
-	if position < int64(headerSize) {
+	if fileLen < int64(headerSize+trailerSize) {
 		return Trailer{}, corrupt("truncated trailer")
+	}
+	if _, err := input.Seek(fileLen-trailerSize, io.SeekStart); err != nil {
+		return Trailer{}, err
 	}
 	block = make([]byte, trailerSize)
 	if err := readFull(input, block); err != nil {
@@ -72,19 +77,21 @@ func parseTrailer(block []byte) (Trailer, error) {
 	trailer := Trailer{
 		Size:     binary.LittleEndian.Uint64(block[4:]),
 		Duration: math.MaxInt64,
+		CRC32:    binary.LittleEndian.Uint32(block[20:]),
 	}
 	const maxDurationMs = uint64(math.MaxInt64 / time.Millisecond)
 	if durationMs := binary.LittleEndian.Uint64(block[12:]); durationMs <= maxDurationMs {
 		trailer.Duration = time.Duration(durationMs) * time.Millisecond
 	}
-	copy(trailer.SHA256[:], block[20:])
+	copy(trailer.SHA256[:], block[24:])
 	return trailer, nil
 }
 
-func appendTrailer(file []byte, size, durationMs uint64, sha256 []byte) []byte {
+func appendTrailer(file []byte, size, durationMs uint64, crc32 uint32, sha256 []byte) []byte {
 	file = binary.LittleEndian.AppendUint32(file, 0)
 	file = binary.LittleEndian.AppendUint64(file, size)
 	file = binary.LittleEndian.AppendUint64(file, durationMs)
+	file = binary.LittleEndian.AppendUint32(file, crc32)
 	return append(file, sha256...)
 }
 

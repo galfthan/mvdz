@@ -3,6 +3,7 @@
 
 use super::common::*;
 use crate::format::*;
+use crate::protocol::DEM_SET;
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
@@ -99,6 +100,9 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     other.trailer = with_size(&other.trailer, u64::MAX);
     add("size", other.build(), "a claimed size of 2^64 - 1");
     let mut other = file_parts.clone();
+    other.trailer = with_crc32(&other.trailer, other.trailer.crc32() ^ 1);
+    add("crc", other.build(), "one bit of the demo CRC flipped");
+    let mut other = file_parts.clone();
     other.segments.extend(file_parts.segments.clone());
     add("repeated", other.build(), "the segment twice");
     let mut other = file_parts.clone();
@@ -151,6 +155,43 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     let mut trailing = base;
     trailing.push(0);
     add("trailing", trailing, "one byte after the trailer");
+    let mut swapped = parts(&crate::encode(&width_switch_demo(), 1)?)?;
+    swapped.segments.swap(0, 1);
+    add(
+        "swapped",
+        swapped.build(),
+        "the width-switch demo with its first two segments exchanged",
+    );
+    walk_rules(&mut add)
+}
+
+/// One vector per walk rule: a byte of the encoded commands demo set, found by trying
+/// every value at every offset in order.
+fn walk_rules(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
+    let base = crate::encode(&commands_demo(), 1)?;
+    for (rule, offset, value) in [
+        ("byte", 1463, 250),
+        ("command", 37, 197),
+        ("duplicate symbol", 29, 119),
+        ("empty suffix", 103, 255),
+        ("field length", 29, 0),
+        ("hidden command", 203, 219),
+        ("range interval", 1159, 126),
+        ("residual bucket", 95, 233),
+        ("residual magnitude", 196, 170),
+        ("residual width", 140, 41),
+        ("unsupported field", 176, 10),
+    ] {
+        let mut edited = base.clone();
+        edited[offset] = value;
+        assert_eq!(
+            crate::decode(&edited, 1).err(),
+            Some(crate::Error::Corrupt(rule)),
+            "{rule}: search again"
+        );
+        let how = format!("commands demo, byte {offset} set to {value}");
+        add(&rule.replace(' ', "-"), edited, &how);
+    }
     Ok(())
 }
 
@@ -491,67 +532,71 @@ fn entity_words_demo() -> Vec<u8> {
     demo.0
 }
 
-/// A player info cut short: its frame fails the walk.
+/// A player info cut short: its body does not fit the payload.
 fn bad_frame() -> Vec<u8> {
     let mut demo = Demo(Vec::new());
     demo.frame(0, 6, &[crate::protocol::SVC_PLAYER_INFO, 0]);
     demo.0
 }
 
-/// Good frames, then `bad_count` bad frames, then good frames; the good parts as cut.
-fn bad_frames_demo(has_frames_before: bool, bad_count: usize) -> (Vec<u8>, Vec<usize>) {
+/// Good frames, then `bad_count` bad frames, then good frames.
+fn bad_frames_demo(has_frames_before: bool, bad_count: usize) -> Vec<u8> {
     let good = synthetic(&[], false);
-    let mut demo = Vec::new();
-    let mut raw_lens = Vec::new();
-    if has_frames_before {
-        demo.extend_from_slice(&good);
-        raw_lens.push(good.len());
-    }
-    for _ in 0..bad_count {
-        demo.extend(bad_frame());
-        raw_lens.push(bad_frame().len());
-    }
-    demo.extend_from_slice(&good);
-    raw_lens.push(good.len());
-    (demo, raw_lens)
+    let before = if has_frames_before { &good[..] } else { &[] };
+    [before, &bad_frame().repeat(bad_count), &good].concat()
 }
 
-/// FORMAT.md 3.2: only the frame that fails the walk is stored.
-#[test]
-fn a_bad_frame_is_stored_alone() -> anyhow::Result<()> {
-    for (has_frames_before, bad_count) in [(true, 1), (false, 1), (true, 3)] {
-        let (demo, raw_lens) = bad_frames_demo(has_frames_before, bad_count);
-        let file = crate::encode(&demo, 1)?;
-        let segments = parts(&file)?.segments;
-        let cut: Vec<usize> = segments
-            .iter()
-            .map(|segment| Ok(parse_segment_header(segment)?.raw_len() as usize))
-            .collect::<anyhow::Result<_>>()?;
-        assert_eq!(cut, raw_lens, "before {has_frames_before}, {bad_count} bad");
-        assert_eq!(stored_len(&file)?, bad_count * bad_frame().len());
-        assert_eq!(crate::encode(&demo, 4)?, file);
-        assert_eq!(crate::decode(&file, 1)?, demo);
-    }
-    Ok(())
-}
-
-/// FORMAT.md 5.3: a temp entity of an unknown kind and a fixed body past the payload
-/// end are suffixes, not failures.
+/// FORMAT.md 5.3: every command whose layout does not fit or fails a test is a suffix.
 fn avoided_failures_demo() -> Vec<u8> {
     let mut demo = Demo(synthetic(&[], false));
     demo.frame(13, 6, &message(23, &[&[20], &[1; 12]]));
+    demo.frame(13, 6, &message(23, &[]));
     demo.frame(13, 6, &message(37, &[&[1, 2]]));
+    demo.frame(13, 6, &message(3, &[&[5]]));
+    demo.frame(13, 6, &message(6, &[&[0, 0xc0, 1]]));
+    demo.frame(13, 6, &message(42, &[&[1, 7, 0, 0, 1, 2]]));
+    demo.frame(13, 6, &message(47, &[&[1, 0x0e]]));
+    demo.frame(13, 6, &message(48, &[&[0, 0, 0]]));
     demo.0.extend(synthetic(&[], false));
     demo.0
 }
 
 #[test]
-fn avoidable_failures_are_suffixes() -> anyhow::Result<()> {
-    let demo = avoided_failures_demo();
-    let file = crate::encode(&demo, 1)?;
-    assert_eq!(stored_len(&file)?, 0);
-    assert_eq!(parts(&file)?.segments.len(), 1);
-    assert_eq!(crate::decode(&file, 1)?, demo);
+fn short_bodies_are_suffixes() -> anyhow::Result<()> {
+    let mut demos = vec![avoided_failures_demo()];
+    for (has_frames_before, bad_count) in [(true, 1), (false, 1), (true, 3)] {
+        demos.push(bad_frames_demo(has_frames_before, bad_count));
+    }
+    for demo in demos {
+        let file = crate::encode(&demo, 1)?;
+        assert_eq!(stored_len(&file)?, 0);
+        assert_eq!(parts(&file)?.segments.len(), 1);
+        assert_eq!(crate::decode(&file, 1)?, demo);
+    }
+    Ok(())
+}
+
+/// Bytes that are not frames are stored up to the next eight frames, also with threads.
+#[test]
+fn stored_cuts_are_the_same_with_threads() -> anyhow::Result<()> {
+    let good = several_segments(&synthetic(&[], false));
+    let not_frames = [0u8; 40];
+    let demos = [
+        truncated_match_demo(),
+        [&good[..], &not_frames, &good].concat(),
+        [&not_frames[..], &good, &bad_frame(), &not_frames, &good].concat(),
+    ];
+    for (index, demo) in demos.iter().enumerate() {
+        let one_thread = crate::encode(demo, 1)?;
+        assert!(index == 0 || stored_len(&one_thread)? >= not_frames.len());
+        for max_threads in [2, 3, 4] {
+            assert!(
+                crate::encode(demo, max_threads)? == one_thread,
+                "demo {index}, {max_threads} threads: another file"
+            );
+        }
+        assert!(crate::decode(&one_thread, 4)? == *demo, "demo {index}");
+    }
     Ok(())
 }
 
@@ -673,6 +718,74 @@ fn frames_are_walked_again_after_a_truncated_match() -> anyhow::Result<()> {
     let unframed_segment_or_two = 2 * MAX_RAW_LEN as usize;
     assert!(stored_len(&file)? < unframed_segment_or_two);
     assert_eq!(crate::decode(&file, 1)?, demo);
+    Ok(())
+}
+
+/// Bytes that start no frame, then frames: the stored part runs to the first eight whole
+/// frames (section 3.2).
+fn resync_demos() -> [(&'static str, Vec<u8>, &'static str); 2] {
+    let frames = |count: usize| [1, DEM_SET, 0, 0, 0, 0, 0, 0, 0, 0].repeat(count);
+    let seven_then_eight = [vec![0; 100], frames(7), vec![0; 100], frames(20)].concat();
+    let window_end = [vec![0; MAX_RAW_LEN as usize - 80], frames(28)].concat();
+    [
+        (
+            "resync-seven.normal.mvdz",
+            seven_then_eight,
+            "zeros, 7 frames, zeros, 20 frames: 7 whole frames do not end the stored part",
+        ),
+        (
+            "resync-window-end.normal.mvdz",
+            window_end,
+            "zeros, then 8 frames that end at the window end, then 20 more",
+        ),
+    ]
+}
+
+/// One frame of an unknown command: row (0, 0) of Plain gets 256 symbols, then a run of
+/// its last one.
+fn slow_row_demo() -> Vec<u8> {
+    let symbols = std::iter::once(200).chain((1..=255).filter(|&byte| byte != 200));
+    let mut payload: Vec<u8> = symbols.flat_map(|byte| [byte, 0, 0]).collect();
+    payload.resize(MAX_RAW_LEN as usize - 6, 0);
+    let mut demo = Demo(Vec::new());
+    demo.frame(0, 1, &payload);
+    demo.0
+}
+
+/// The demo cut into three parts at frame starts, each coded alone, the second stored.
+fn cut_again(demo: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut starts = vec![0];
+    while let Some(len) = crate::protocol::frame_len(&demo[*starts.last().unwrap_or(&0)..]) {
+        starts.push(starts.last().unwrap_or(&0) + len);
+    }
+    let (first, second) = (starts[starts.len() / 3], starts[2 * starts.len() / 3]);
+    let mut segments = parts(&crate::encode(&demo[..first], 1)?)?.segments;
+    segments.extend(parts(&all_stored(&demo[first..second]))?.segments);
+    segments.extend(parts(&crate::encode(&demo[second..], 1)?)?.segments);
+    let duration_ms = segments
+        .iter()
+        .map(|segment| {
+            u64::from(u32::from_le_bytes([
+                segment[4], segment[5], segment[6], segment[7],
+            ]))
+        })
+        .sum();
+    let trailer = Trailer::new(
+        demo.len() as u64,
+        duration_ms,
+        crc32fast::hash(demo),
+        Sha256::digest(demo).into(),
+    );
+    Ok(Parts { trailer, segments }.build())
+}
+
+/// The format bounds work per segment only: a generous bound catches a quadratic decoder.
+#[test]
+fn slow_row_decodes_in_time() -> anyhow::Result<()> {
+    let file = std::fs::read(dir().join("slow-row.normal.mvdz"))?;
+    let start = std::time::Instant::now();
+    assert_eq!(crate::decode(&file, 1)?.len(), MAX_RAW_LEN as usize);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
     Ok(())
 }
 
@@ -816,22 +929,22 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
             "bad-frame-middle",
             true,
             1,
-            "a frame that fails the walk between good ones (section 3.2)",
+            "a player info cut short between good frames: a suffix (section 5.3)",
         ),
         (
             "bad-frame-first",
             false,
             1,
-            "a frame that fails the walk first, then good ones",
+            "a player info cut short first, then good frames",
         ),
         (
             "bad-frame-run",
             true,
             3,
-            "three frames that fail the walk between good ones",
+            "three frames with a player info cut short between good ones",
         ),
     ] {
-        let demo = bad_frames_demo(has_frames_before, bad_count).0;
+        let demo = bad_frames_demo(has_frames_before, bad_count);
         add(
             &format!("{name}.normal.mvdz"),
             encode_any(&demo)?,
@@ -844,7 +957,49 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "avoided-failures.normal.mvdz",
         encode_any(&avoided)?,
         &avoided,
-        "a temp entity of kind 20 and a command 37 past its payload end, coded as suffixes (section 5.3)",
+        "commands whose bodies end past their payload or fail a test, among them 23 and 3 at a payload end: suffixes (section 5.3)",
+    );
+    let mut stored_frame = Demo(Vec::new());
+    stored_frame.frame(100, 6, &[2, 1, 2, 3]);
+    add(
+        "stored-frame.normal.mvdz",
+        encode_any(&stored_frame.0)?,
+        &stored_frame.0,
+        "one frame that codes longer than it is: stored, with its duration (section 3.2)",
+    );
+    let mut type1 = mvd1;
+    type1[1] = 1;
+    add(
+        "announce-type1.normal.mvdz",
+        encode_any(&type1)?,
+        &type1,
+        "float-mvd1 with its server data in a frame of type 1 (section 3.2)",
+    );
+    for (name, demo, how) in resync_demos() {
+        add(name, encode_any(&demo)?, &demo, how);
+    }
+    let slow = slow_row_demo();
+    add(
+        "slow-row.normal.mvdz",
+        encode_any(&slow)?,
+        &slow,
+        "one 256 KiB frame whose plain bytes fill a row of 256 symbols and then hit its last one: slow to decode",
+    );
+    let escapes_cut = cut_again(&escapes)?;
+    add(
+        "escapes.cut.mvdz",
+        escapes_cut,
+        &escapes,
+        "escapes coded as three parts, the second stored: other cuts than the encoder's",
+    );
+    let mut claims = parts(&encode_any(&commands)?)?;
+    claims.segments[0][4] ^= 1;
+    claims.trailer = Trailer::new(claims.trailer.size(), 1, claims.trailer.crc32(), [0; 32]);
+    add(
+        "claims.mvdz",
+        claims.build(),
+        &commands,
+        "commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))
@@ -868,7 +1023,7 @@ fn vectors_reproduce() -> anyhow::Result<()> {
             }
         }
         let mut manifest_text = String::from(
-            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md), in its own words.\n",
+            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md), in its own words.\n# Files named *.normal.* are exact encoder output: an encoder must write them byte for byte. The other valid files are made by hand.\n",
         );
         for (name, file, demo, how) in &vectors {
             std::fs::write(dir().join(name), file)?;

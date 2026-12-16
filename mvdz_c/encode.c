@@ -11,13 +11,13 @@ typedef struct segment_reader {
     size_t unread_len;
     uint8_t mode;
     bool is_eof;
-    bool is_stored_next;
 } segment_reader;
 
 /* The start of the unread bytes, as cut by FORMAT.md 3.2 steps 1 and 3. */
 typedef struct segment {
     const uint8_t *raw;
     size_t raw_len;
+    uint32_t duration_ms;
     uint8_t mode;
     bool is_framed;
 } segment;
@@ -34,16 +34,15 @@ typedef struct encoder {
 
 static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz_write write,
                                   void *write_context);
-static bool next_segment(segment_reader *reader, segment *next);
+static mvdz_error segment_reader_fill(segment_reader *reader);
+static segment next_segment(segment_reader *reader);
 static void segment_reader_advance(segment_reader *reader, size_t len);
-static mvdz_error encode_segment(encoder *buffers, segment next, size_t *raw_len,
-                                 uint32_t *duration_ms);
-static mvdz_error encode_walk(encoder *buffers, segment next, size_t raw_len, size_t *range_len);
+static mvdz_error encode_segment(encoder *buffers, segment next);
+static mvdz_error encode_walk(encoder *buffers, segment next, size_t *range_len);
 static bool has_frames(const uint8_t *source, size_t source_len);
-static uint32_t frames_duration_ms(const uint8_t *frames, size_t frames_len);
 
 mvdz_error mvdz_encode(mvdz_read read, void *read_context, mvdz_write write, void *write_context) {
-    segment_reader reader = {read, read_context, NULL, 0, 0, false, false};
+    segment_reader reader = {read, read_context, NULL, 0, 0, false};
     reader.unread = allocate(MAX_RAW_LEN);
     encoder buffers;
     buffers.walked = allocate(MAX_RAW_LEN);
@@ -77,76 +76,83 @@ static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz
     /* The totals cannot overflow: a demo of 2^57 bytes is out of reach. */
     uint64_t size = 0;
     uint64_t duration_ms = 0;
+    uint32_t demo_crc32 = 0;
     sha256_hash demo_sha256;
     sha256_start(&demo_sha256);
-    segment next;
-    while (next_segment(reader, &next)) {
-        size_t raw_len;
-        uint32_t segment_duration_ms;
-        mvdz_error error = encode_segment(buffers, next, &raw_len, &segment_duration_ms);
+    for (;;) {
+        mvdz_error error = segment_reader_fill(reader);
         if (error.kind != MVDZ_OK) {
             return error;
         }
-        if (raw_len == 0) {
-            reader->is_stored_next = true;
-            continue;
+        if (reader->unread_len == 0) {
+            break;
+        }
+        segment next = next_segment(reader);
+        error = encode_segment(buffers, next);
+        if (error.kind != MVDZ_OK) {
+            return error;
         }
         size_t block_len = LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + le_uint32(buffers->block);
         if (!write(write_context, buffers->block, block_len)) {
             return stopped;
         }
-        size += raw_len;
-        duration_ms += segment_duration_ms;
-        sha256_update(&demo_sha256, next.raw, raw_len);
-        segment_reader_advance(reader, raw_len);
+        size += next.raw_len;
+        duration_ms += next.duration_ms;
+        demo_crc32 = crc32_update(demo_crc32, next.raw, next.raw_len);
+        sha256_update(&demo_sha256, next.raw, next.raw_len);
+        segment_reader_advance(reader, next.raw_len);
     }
     uint8_t trailer[TRAILER_SIZE] = {0};
     put_le_uint64(trailer + LEN_FIELD_SIZE, size);
     put_le_uint64(trailer + LEN_FIELD_SIZE + 8, duration_ms);
-    sha256_finish(&demo_sha256, trailer + LEN_FIELD_SIZE + 16);
+    put_le_uint32(trailer + LEN_FIELD_SIZE + 16, demo_crc32);
+    sha256_finish(&demo_sha256, trailer + LEN_FIELD_SIZE + 20);
     return write(write_context, trailer, TRAILER_SIZE) ? ok() : stopped;
 }
 
-/* FORMAT.md 3.2 steps 1 and 3 on a refilled window; false after the demo. */
-static bool next_segment(segment_reader *reader, segment *next) {
-    if (!reader->is_eof && reader->unread_len < MAX_RAW_LEN) {
-        size_t missing = MAX_RAW_LEN - reader->unread_len;
-        size_t count = reader->read(reader->context, reader->unread + reader->unread_len, missing);
-        reader->unread_len += count;
-        reader->is_eof = count < missing;
+/* Reads until the window is full or the demo ends. */
+static mvdz_error segment_reader_fill(segment_reader *reader) {
+    if (reader->is_eof || reader->unread_len == MAX_RAW_LEN) {
+        return ok();
     }
+    size_t missing = MAX_RAW_LEN - reader->unread_len;
+    size_t count;
+    mvdz_error error = read_full(reader->read, reader->context, reader->unread + reader->unread_len,
+                                 missing, &count);
+    reader->unread_len += count;
+    reader->is_eof = count < missing;
+    return error;
+}
+
+/* FORMAT.md 3.2 steps 1 and 3 on a filled window that is not empty. */
+static segment next_segment(segment_reader *reader) {
     const uint8_t *window = reader->unread;
     size_t window_len = reader->unread_len;
-    if (window_len == 0) {
-        return false;
-    }
-    size_t len = 0;
+    segment next = {window, 0, 0, 0, false};
     size_t frame;
-    while (!reader->is_stored_next && frame_len(window + len, window_len - len, &frame)) {
+    while (frame_len(window + next.raw_len, window_len - next.raw_len, &frame)) {
         uint8_t mode;
-        if (frame_mode(window + len, frame, &mode)) {
-            if (len > 0 && reader->mode != mode) {
+        if (frame_mode(window + next.raw_len, frame, &mode)) {
+            if (next.raw_len > 0 && reader->mode != mode) {
                 break;
             }
             reader->mode = mode;
         }
-        len += frame;
+        next.duration_ms += window[next.raw_len];
+        next.raw_len += frame;
     }
-    reader->is_stored_next = false;
-    next->is_framed = len != 0;
-    if (!next->is_framed) {
-        len = window_len;
+    next.mode = reader->mode;
+    next.is_framed = next.raw_len != 0;
+    if (!next.is_framed) {
+        next.raw_len = window_len;
         for (size_t offset = 1; offset < window_len; offset++) {
             if (has_frames(window + offset, window_len - offset)) {
-                len = offset;
+                next.raw_len = offset;
                 break;
             }
         }
     }
-    next->raw = window;
-    next->raw_len = len;
-    next->mode = reader->mode;
-    return true;
+    return next;
 }
 
 static void segment_reader_advance(segment_reader *reader, size_t len) {
@@ -154,36 +160,29 @@ static void segment_reader_advance(segment_reader *reader, size_t len) {
     memmove(reader->unread, reader->unread + len, reader->unread_len);
 }
 
-/* Codes the first raw_len bytes of a segment into buffers->block, FORMAT.md 3.2 step 2. A
- * raw_len of 0 means its first frame fails the walk: nothing is coded. The block decodes to
- * those bytes. */
-static mvdz_error encode_segment(encoder *buffers, segment next, size_t *raw_len,
-                                 uint32_t *duration_ms) {
+/* Codes a segment into buffers->block, or stores it when coding does not shrink it, FORMAT.md
+ * 3.2 step 2. A walk over whole frames cannot fail. The block decodes to the segment. */
+static mvdz_error encode_segment(encoder *buffers, segment next) {
     size_t len = next.raw_len;
     size_t range_len = 0;
     bool is_coded = false;
     if (next.is_framed) {
-        mvdz_error error = encode_walk(buffers, next, len, &range_len);
+        mvdz_error error = encode_walk(buffers, next, &range_len);
         if (error.kind == MVDZ_CORRUPT) {
-            len = buffers->state->frame_start;
-            if (len == 0) {
-                *raw_len = 0;
-                return ok();
-            }
-            error = encode_walk(buffers, next, len, &range_len);
+            mvdz_error internal = {MVDZ_INTERNAL, "segment walk"};
+            return internal;
         }
         if (error.kind != MVDZ_OK) {
             return error;
         }
         is_coded = range_len + 1 < len;
     }
-    uint32_t segment_duration_ms = next.is_framed ? frames_duration_ms(next.raw, len) : 0;
     uint32_t coded_len = (uint32_t)(is_coded ? range_len + 1 : len);
     uint8_t *fields = buffers->block + LEN_FIELD_SIZE;
     uint8_t *coded = fields + SEGMENT_FIELDS_SIZE;
     put_le_uint32(buffers->block, coded_len);
     put_le_uint32(fields, (uint32_t)len);
-    put_le_uint32(fields + 4, segment_duration_ms);
+    put_le_uint32(fields + 4, next.duration_ms);
     put_le_uint32(fields + 8, crc32_update(0, next.raw, len));
     if (is_coded) {
         coded[0] = next.mode;
@@ -196,17 +195,16 @@ static mvdz_error encode_segment(encoder *buffers, segment next, size_t *raw_len
         mvdz_error internal = {MVDZ_INTERNAL, "segment self-check"};
         return internal;
     }
-    *raw_len = len;
-    *duration_ms = segment_duration_ms;
     return ok();
 }
 
-/* Walks a copy of the first raw_len bytes, the range bytes going after the mode byte. */
-static mvdz_error encode_walk(encoder *buffers, segment next, size_t raw_len, size_t *range_len) {
+/* Walks a copy of the segment, the range bytes going after the mode byte. */
+static mvdz_error encode_walk(encoder *buffers, segment next, size_t *range_len) {
     enum { RANGE_OFFSET = LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + 1 };
-    memcpy(buffers->walked, next.raw, raw_len);
+    memcpy(buffers->walked, next.raw, next.raw_len);
     range_coder_start_encode(&buffers->coder, buffers->block + RANGE_OFFSET, MAX_RAW_LEN - 1);
-    mvdz_error error = walk(buffers->state, buffers->walked, raw_len, next.mode, &buffers->coder);
+    mvdz_error error =
+        walk(buffers->state, buffers->walked, next.raw_len, next.mode, &buffers->coder);
     if (error.kind == MVDZ_OK) {
         error = range_coder_finish(&buffers->coder);
     }
@@ -227,16 +225,4 @@ static bool has_frames(const uint8_t *source, size_t source_len) {
         position += len;
     }
     return true;
-}
-
-/* The sum of the time bytes of the whole frames. */
-static uint32_t frames_duration_ms(const uint8_t *frames, size_t frames_len) {
-    uint32_t duration_ms = 0;
-    size_t position = 0;
-    size_t len;
-    while (frame_len(frames + position, frames_len - position, &len)) {
-        duration_ms += frames[position];
-        position += len;
-    }
-    return duration_ms;
 }

@@ -15,6 +15,7 @@ typedef enum mvdz_error_kind {
     MVDZ_OK,
     MVDZ_CORRUPT,
     MVDZ_INTERNAL,
+    MVDZ_IO,
     MVDZ_MEMORY_LIMIT,
     MVDZ_NOT_MVDZ,
     MVDZ_STOPPED,
@@ -27,10 +28,10 @@ typedef struct mvdz_error {
     const char *message;
 } mvdz_error;
 
-/* Supplies the input in order, the demo to encode or the file to decode: fills buffer with
- * len bytes and returns the count, less than len only at the end. A read error must end the
- * input and be reported by the caller, who discards the output. */
-typedef size_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
+/* Supplies the input in order, the demo to encode or the file to decode: puts up to len bytes
+ * in buffer and returns the count, 0 only at the end, negative on a read error (MVDZ_IO, as is
+ * a count above len). Short counts are read again. */
+typedef ptrdiff_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
 
 /* Receives the output in order, a segment at a time: the file when encoding, the demo when
  * decoding (at most 256 KiB a call). segment is valid during the call. Returning false stops:

@@ -25,7 +25,7 @@ typedef enum field {
     FIELD_CHANNEL,
     FIELD_SOUND,
     FIELD_SOUND_ORIGIN,
-    FIELD_KIND,
+    FIELD_EFFECT,
     FIELD_TEMP_ORIGIN,
     FIELD_USER,
     FIELD_USER_BYTE,
@@ -164,21 +164,22 @@ static mvdz_error range_coder_residual(range_coder *coder, field field_id, uint3
         *residual = 0;
         return ok();
     }
-    uint32_t count = (symbol - 1u) / 2;
+    uint32_t exponent = (symbol - 1u) / 2;
     uint32_t value;
-    error = interval_bits(&coder->interval, count < 16 ? count : 16, source_magnitude, &value);
-    if (error.kind == MVDZ_OK && count > 16) {
-        uint32_t high;
-        error = interval_bits(&coder->interval, count - 16, source_magnitude >> 16, &high);
+    error =
+        interval_bits(&coder->interval, exponent < 16 ? exponent : 16, source_magnitude, &value);
+    if (error.kind == MVDZ_OK && exponent > 16) {
+        uint32_t high = 0;
+        error = interval_bits(&coder->interval, exponent - 16, source_magnitude >> 16, &high);
         value |= high << 16;
     }
     if (error.kind != MVDZ_OK) {
         return error;
     }
-    if (count == 31 && (symbol != 64 || value != 0)) {
+    if (exponent == 31 && (symbol != 64 || value != 0)) {
         return corrupt("residual magnitude");
     }
-    uint32_t bits = value | UINT32_C(1) << count;
+    uint32_t bits = value | UINT32_C(1) << exponent;
     *residual = (int32_t)((symbol & 1) != 0 ? bits : 0 - bits);
     return ok();
 }
@@ -248,7 +249,7 @@ static uint32_t context_count(field field_id) {
         [FIELD_CHANNEL] = 4,
         [FIELD_SOUND] = 8,
         [FIELD_SOUND_ORIGIN] = 256,
-        [FIELD_KIND] = 1,
+        [FIELD_EFFECT] = 1,
         [FIELD_TEMP_ORIGIN] = 15,
         [FIELD_USER] = 1024,
         [FIELD_USER_BYTE] = 2560,

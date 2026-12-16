@@ -12,39 +12,42 @@ import (
 // segmentReader cuts the demo into segments, FORMAT.md 3.2. The walk of step
 // 2 runs in segment.encode.
 type segmentReader struct {
-	input        io.Reader
-	unread       []byte
-	mode         byte
-	isEOF        bool
-	isStoredNext bool
+	input  io.Reader
+	window []byte // the unread bytes at its start
+	unread int
+	mode   byte
+	isEOF  bool
 }
 
 // segment is a part of the demo and how to code it.
 type segment struct {
-	raw      []byte
-	mode     byte
-	isFramed bool
+	raw        []byte
+	mode       byte
+	durationMs uint32
+	isFramed   bool
 }
 
 // nextSegment is io.EOF after the demo.
 func (reader *segmentReader) nextSegment() (segment, error) {
-	if !reader.isEOF && len(reader.unread) < maxRawLen {
-		window := make([]byte, maxRawLen)
-		filled := copy(window, reader.unread)
-		count, err := io.ReadFull(reader.input, window[filled:])
+	if reader.window == nil {
+		reader.window = make([]byte, maxRawLen)
+	}
+	if !reader.isEOF && reader.unread < maxRawLen {
+		count, err := io.ReadFull(reader.input, reader.window[reader.unread:])
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			reader.isEOF = true
 		} else if err != nil {
 			return segment{}, err
 		}
-		reader.unread = window[:filled+count]
+		reader.unread += count
 	}
-	window := reader.unread[:min(len(reader.unread), maxRawLen)]
+	window := reader.window[:reader.unread]
 	if len(window) == 0 {
 		return segment{}, io.EOF
 	}
 	rawLen := 0
-	for !reader.isStoredNext {
+	durationMs := uint32(0)
+	for {
 		frameLen, isFrame := frameLen(window[rawLen:])
 		if !isFrame {
 			break
@@ -55,9 +58,9 @@ func (reader *segmentReader) nextSegment() (segment, error) {
 			}
 			reader.mode = newMode
 		}
+		durationMs += uint32(window[rawLen])
 		rawLen += frameLen
 	}
-	reader.isStoredNext = false
 	isFramed := rawLen != 0
 	if !isFramed {
 		rawLen = len(window)
@@ -68,72 +71,40 @@ func (reader *segmentReader) nextSegment() (segment, error) {
 			}
 		}
 	}
-	raw := reader.unread[:rawLen:rawLen]
-	reader.unread = reader.unread[rawLen:]
-	return segment{raw: raw, mode: reader.mode, isFramed: isFramed}, nil
+	raw := bytes.Clone(window[:rawLen])
+	reader.unread = copy(reader.window, window[rawLen:])
+	return segment{raw: raw, mode: reader.mode, durationMs: durationMs, isFramed: isFramed}, nil
 }
 
-// unreadFront gives back bytes after a walk failure, to be cut again from
-// mode, and stored up to the next frames if the first frame failed.
-func (reader *segmentReader) unreadFront(raw []byte, mode byte, isStored bool) {
-	reader.unread = append(bytes.Clone(raw), reader.unread...)
-	reader.mode = mode
-	reader.isStoredNext = isStored
-}
-
-// encode codes the first rawLen bytes of a segment, FORMAT.md 3.2. A nil
-// block with rawLen 0 means its first frame fails the walk. The block decodes
-// to those bytes.
-func (segment segment) encode() (block []byte, rawLen int, err error) {
+// encode codes a segment, or stores it when coding does not shrink it,
+// FORMAT.md 3.2. A walk over whole frames cannot fail. The block decodes to
+// the segment.
+func (segment segment) encode() ([]byte, error) {
 	raw := segment.raw
 	coded := raw
 	if segment.isFramed {
-		walked := bytes.Clone(raw)
 		coder := newRangeEncoder()
-		frameStart, err := walk(walked, segment.mode, coder)
-		if err != nil && !errors.Is(err, ErrCorrupt) {
-			return nil, 0, err
-		}
-		if err != nil && frameStart == 0 {
-			return nil, 0, nil
-		}
-		if err != nil {
-			raw = raw[:frameStart]
-			walked = bytes.Clone(raw)
-			coder = newRangeEncoder()
-			if _, err := walk(walked, segment.mode, coder); err != nil {
-				return nil, 0, err
+		err := walk(bytes.Clone(raw), segment.mode, coder)
+		if err == nil {
+			rangeBytes, _ := coder.finish()
+			if len(rangeBytes)+1 < len(raw) {
+				coded = append([]byte{segment.mode}, rangeBytes...)
 			}
 		}
-		rangeBytes, _ := coder.finish()
-		coded = raw
-		if len(rangeBytes)+1 < len(raw) {
-			coded = append([]byte{segment.mode}, rangeBytes...)
+		coder.release()
+		if errors.Is(err, ErrCorrupt) {
+			return nil, fmt.Errorf("%w: segment walk", ErrInternal)
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	durationMs := uint32(0)
-	if segment.isFramed {
-		durationMs = framesDurationMs(raw)
-	}
-	block = appendSegment(nil, raw, durationMs, coded)
+	block := appendSegment(nil, raw, segment.durationMs, coded)
 	decoded, err := decodeSegment(block[lenFieldSize:])
 	if err != nil || !bytes.Equal(decoded, raw) {
-		return nil, 0, fmt.Errorf("%w: segment self-check", ErrInternal)
+		return nil, fmt.Errorf("%w: segment self-check", ErrInternal)
 	}
-	return block, len(raw), nil
-}
-
-// framesDurationMs is the sum of the time bytes of the whole frames.
-func framesDurationMs(frames []byte) uint32 {
-	durationMs := uint32(0)
-	for {
-		frameLen, isFrame := frameLen(frames)
-		if !isFrame {
-			return durationMs
-		}
-		durationMs += uint32(frames[0])
-		frames = frames[frameLen:]
-	}
+	return block, nil
 }
 
 // decodeSegment is FORMAT.md 2: fields the segment fields, then the coded
@@ -156,17 +127,22 @@ func decodeSegment(fields []byte) ([]byte, error) {
 			return nil, corrupt("mode")
 		}
 		mode := coded[0]
-		if mode > 2 || len(coded) > len(raw) {
+		if len(coded) > len(raw) {
+			return nil, corrupt("coded length")
+		}
+		if mode > 2 {
 			return nil, corrupt("segment mode")
 		}
 		coder, err := newRangeDecoder(coded[1:])
 		if err != nil {
 			return nil, err
 		}
-		if _, err := walk(raw, mode, coder); err != nil {
-			return nil, err
+		err = walk(raw, mode, coder)
+		if err == nil {
+			_, err = coder.finish()
 		}
-		if _, err := coder.finish(); err != nil {
+		coder.release()
+		if err != nil {
 			return nil, err
 		}
 	}

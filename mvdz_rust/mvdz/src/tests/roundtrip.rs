@@ -182,7 +182,6 @@ fn empty_and_tiny_inputs() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Correctness review F2, robustness 7.
 #[test]
 fn non_mvd_input_streams() -> anyhow::Result<()> {
     let mut rng = Rng(7);
@@ -309,7 +308,7 @@ fn edited_demos_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The correctness review's constructed demos, from `MVDZ_TEST_DATA/gen`.
+/// Constructed demos from `MVDZ_TEST_DATA/gen`.
 #[test]
 fn constructed_demos() -> anyhow::Result<()> {
     let Some(gen_dir) = test_data("gen") else {
@@ -355,18 +354,13 @@ impl Read for SlowInput<'_> {
 
 #[test]
 fn deterministic_output() -> anyhow::Result<()> {
-    const LEAST_MEMORY: u64 = 0;
     let small = synthetic(&[(0, "{}")], false);
     let source = duel().unwrap_or_else(|| several_segments(&small));
     for source in [small, source] {
         let one_thread = crate::encode(&source, 1)?;
         for (max_threads, read_len) in [(3, 1), (1, 7), (4, 65536)] {
-            for encoder in [
-                crate::Encoder::new().max_threads(max_threads),
-                crate::Encoder::new()
-                    .max_threads(max_threads)
-                    .max_memory(LEAST_MEMORY),
-            ] {
+            {
+                let encoder = crate::Encoder::new().max_threads(max_threads);
                 let input = SlowInput {
                     demo: Cursor::new(&source),
                     read_len,

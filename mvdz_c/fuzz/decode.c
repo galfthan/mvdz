@@ -21,7 +21,7 @@ typedef struct bytes_input {
     size_t position;
 } bytes_input;
 
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     bytes_input *input = context;
     size_t unread = input->len - input->position;
     size_t count = len < unread ? len : unread;
@@ -29,7 +29,7 @@ static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
         memcpy(buffer, input->data + input->position, count);
     }
     input->position += count;
-    return count;
+    return (ptrdiff_t)count;
 }
 
 static bool digest_segment(void *context, const uint8_t *segment, size_t segment_len) {

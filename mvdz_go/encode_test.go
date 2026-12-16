@@ -5,21 +5,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// The valid vectors that are not encoder output.
-var handMadeVectors = map[string]bool{
-	"framed-as-stored.mvdz": true,
-}
-
-// The encoder reproduces every vector it wrote, however the input is read
-// and whatever the memory limit.
+// The encoder reproduces every vector it wrote, however the input is read.
 func TestEncodeVectors(test *testing.T) {
 	for _, vector := range readVectors(test) {
 		if !vector.isValid {
@@ -39,47 +35,35 @@ func TestEncodeVectors(test *testing.T) {
 				test.Fatalf("round trip: %v", err)
 			}
 			var streamed bytes.Buffer
-			err = Encoder{MaxMemory: 1}.Encode(&streamed, &smallReads{demo})
+			err = Encoder{}.Encode(&streamed, &smallReads{demo})
 			if err != nil || !bytes.Equal(streamed.Bytes(), file) {
-				test.Errorf("in small reads, a segment at a time: %v", err)
+				test.Errorf("in small reads: %v", err)
 			}
-			if !handMadeVectors[vector.name] && !bytes.Equal(file, vector.file) {
+			isEncoderOutput := strings.Contains(vector.name, ".normal.")
+			if isEncoderOutput && !bytes.Equal(file, vector.file) {
 				test.Errorf("%d bytes, not the %d of the vector", len(file), len(vector.file))
 			}
 		})
 	}
 }
 
-// A walk that fails stores the segment: here a player info cut short.
-// FORMAT.md 3.2: only a frame that fails the walk is stored.
-func TestFailedWalkIsStored(test *testing.T) {
+// FORMAT.md 5.3: a body that does not fit its payload is a suffix, here a
+// player info cut short.
+func TestShortBodiesAreSuffixes(test *testing.T) {
 	good := bytes.Repeat([]byte{0, demSet, 0, 0, 0, 0, 0, 0, 0, 0}, 20)
 	bad := []byte{0, 6, 2, 0, 0, 0, svcPlayerInfo, 0}
-	for _, testCase := range []struct {
-		parts   [][]byte
-		rawLens []int
-	}{
-		{[][]byte{good, bad, good}, []int{200, 8, 200}},
-		{[][]byte{bad, good}, []int{8, 200}},
-		{[][]byte{good, bad, bad, bad, good}, []int{200, 8, 8, 8, 200}},
-	} {
-		demo := bytes.Join(testCase.parts, nil)
+	for _, parts := range [][][]byte{{good, bad, good}, {bad, good}, {good, bad, bad, bad, good}} {
+		demo := bytes.Join(parts, nil)
 		file, err := encode(demo)
 		if err != nil {
 			test.Fatal(err)
 		}
-		var rawLens []int
-		for position := headerSize; binary.LittleEndian.Uint32(file[position:]) != 0; {
-			codedLen := int(binary.LittleEndian.Uint32(file[position:]))
-			rawLen := int(binary.LittleEndian.Uint32(file[position+4:]))
-			rawLens = append(rawLens, rawLen)
-			if rawLen == 8 && !bytes.Equal(file[position+lenFieldSize+segmentFieldsSize:][:codedLen], bad) {
-				test.Errorf("bad frame not stored: %x", file)
-			}
-			position += lenFieldSize + segmentFieldsSize + codedLen
-		}
-		if !slices.Equal(rawLens, testCase.rawLens) {
-			test.Errorf("got %v, want %v", rawLens, testCase.rawLens)
+		position := headerSize
+		codedLen := int(binary.LittleEndian.Uint32(file[position:]))
+		rawLen := int(binary.LittleEndian.Uint32(file[position+4:]))
+		isTrailerNext := binary.LittleEndian.Uint32(file[position+lenFieldSize+segmentFieldsSize+codedLen:]) == 0
+		if rawLen != len(demo) || codedLen == rawLen || !isTrailerNext {
+			test.Errorf("not one coded segment: %x", file)
 		}
 		if decoded, err := decode(file); err != nil || !bytes.Equal(decoded, demo) {
 			test.Errorf("does not decode: %v", err)
@@ -163,21 +147,26 @@ func BenchmarkDecode(bench *testing.B) {
 }
 
 // With MVDZ_REFERENCE_CLI=<path>, the reference tool and this package read
-// each other's files, and write the same file for the same demo.
+// each other's files, and write the same file for the same demo, also for
+// damaged demos. With MVDZ_C_BENCH=<path to mvdz_bench>, so does the C library.
 func TestEncodeAgainstReference(test *testing.T) {
 	reference := os.Getenv("MVDZ_REFERENCE_CLI")
 	if reference == "" {
 		test.Skip("MVDZ_REFERENCE_CLI is not set")
 	}
+	cBench := os.Getenv("MVDZ_C_BENCH")
 	demos := map[string][]byte{}
 	for _, vector := range readVectors(test) {
-		if vector.isValid && !handMadeVectors[vector.name] {
+		if vector.isValid && strings.Contains(vector.name, ".normal.") {
 			demo, err := decode(vector.file)
 			if err != nil {
 				test.Fatal(err)
 			}
 			demos[vector.name] = demo
 		}
+	}
+	for name, demo := range damagedDemos(demos) {
+		demos[name] = demo
 	}
 	for _, path := range testDemos(test, false) {
 		demo, err := os.ReadFile(path)
@@ -226,9 +215,50 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if !bytes.Equal(file, referenceFile) {
 				test.Errorf("this encoder's file differs from the reference's")
 			}
+			if cBench != "" {
+				output, err := exec.Command(cBench, "compress", demoPath, filePath).CombinedOutput()
+				cFile, readErr := os.ReadFile(filePath)
+				if err != nil || readErr != nil || !bytes.Equal(cFile, file) {
+					test.Errorf("the C file differs: %v %v: %s", err, readErr, output)
+				}
+			}
 			test.Logf("%d bytes: this encoder %d, the reference %d", len(demo), len(file), len(referenceFile))
 		})
 	}
+}
+
+// damagedDemos are demos the encoders must cut and code alike: the
+// vector demos of at most 300 kB cut, flipped and spliced at fixed random
+// places, and runs of frames that announce modes or carry bodies cut short.
+func damagedDemos(demos map[string][]byte) map[string][]byte {
+	random := rand.New(rand.NewPCG(1, 2))
+	damaged := map[string][]byte{}
+	for name, demo := range demos {
+		if len(demo) < 100 || len(demo) > 300_000 {
+			continue
+		}
+		damaged[name+" cut"] = demo[:random.IntN(len(demo))]
+		flipped := bytes.Clone(demo)
+		for range 20 {
+			flipped[random.IntN(len(flipped))] ^= byte(1 << random.IntN(8))
+		}
+		damaged[name+" flipped"] = flipped
+		noise := make([]byte, 50)
+		for index := range noise {
+			noise[index] = byte(random.Uint32())
+		}
+		at := random.IntN(len(demo))
+		damaged[name+" spliced"] = slices.Concat(demo[:at], noise, demo[at:])
+	}
+	shortPlayerInfo := []byte{0, 1, 2, 0, 0, 0, svcPlayerInfo, 0}
+	serverData := func(extension []byte) []byte {
+		payload := slices.Concat([]byte{11}, extension, []byte{28, 0, 0, 0})
+		return slices.Concat([]byte{0, 1}, binary.LittleEndian.AppendUint32(nil, uint32(len(payload))), payload)
+	}
+	fteFloat := slices.Concat([]byte("FTEX"), binary.LittleEndian.AppendUint32(nil, 1<<15))
+	damaged["short bodies"] = bytes.Repeat(shortPlayerInfo, 3000)
+	damaged["mode flips"] = bytes.Repeat(slices.Concat(serverData(nil), serverData(fteFloat)), 500)
+	return damaged
 }
 
 func testDemos(test testing.TB, isRequired bool) []string {

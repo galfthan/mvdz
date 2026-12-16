@@ -8,19 +8,19 @@ pub(crate) fn bucket(value: i32) -> u8 {
 /// The `grid` in -32768..=32767 with `grid_to_f32_bits(grid)` exactly these bits; `None` for -0.0,
 /// NaN, +180 and anything else off the grid.
 #[inline]
-pub(crate) fn grid_from_f32_bits(bits: u32) -> Option<u16> {
+pub(crate) fn grid_from_f32_bits(angle_bits: u32) -> Option<u16> {
     /// The f32 is `significand * 2^(exponent - 150)`: 8192 times it is `significand >> shift`.
     const SHIFT_BIAS: u32 = 150 - 13;
-    let exponent = (bits >> 23) & 0xff;
-    let significand = (bits & 0x7f_ffff) | 1 << 23;
+    let exponent = (angle_bits >> 23) & 0xff;
+    let significand = (angle_bits & 0x7f_ffff) | 1 << 23;
     let shift = SHIFT_BIAS.checked_sub(exponent)?;
     let magnitude = (significand.checked_shr(shift).unwrap_or(0) / 45) as u16;
-    let grid = if bits >> 31 == 0 {
+    let grid = if angle_bits >> 31 == 0 {
         magnitude
     } else {
         magnitude.wrapping_neg()
     };
-    (grid_to_f32_bits(grid) == bits).then_some(grid)
+    (grid_to_f32_bits(grid) == angle_bits).then_some(grid)
 }
 
 /// The f32 bits of `grid * 45/8192`, which is exact: `|grid| * 45` has at most 21 bits.

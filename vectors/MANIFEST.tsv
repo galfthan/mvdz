@@ -1,5 +1,6 @@
 # file	decoded_sha256 or "error: <message>"	decoded_size	how it was made
 # Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md), in its own words.
+# Files named *.normal.* are exact encoder output: an encoder must write them byte for byte. The other valid files are made by hand.
 duel.normal.mvdz	3fe477dc5e4c050fc411d82be87a24c5ec04d6f18b3c6bc0561789a4c4561416	2027927	duel = sample8 demo 3fe477dc...1416; compress
 duel-truncated.normal.mvdz	48f06f54646ee88cb73fe09331b65d3d7c759262ae4c73d3b0c3fada39dda154	150000	the first 150000 bytes of duel (ends inside a frame)
 float-mvd1.normal.mvdz	987a33fe15b8a28516d14d408bb65e93c2560929d6324187be4a13aeadd2cdcf	8435	synthetic demo with MVD1 float coordinates (two players, sounds)
@@ -18,13 +19,21 @@ width-switch.normal.mvdz	f4d7f944fb660be9854b2d65821eceb44e2d4191cad3db1df57d5fe
 truncated-match.normal.mvdz	00fd501572f7ae55e030f93c7f548bb0630d69f1597999128ba9c6a819f06438	1058109	synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (section 3)
 oversized-frame.normal.mvdz	87c2b90a66bd372f46f6070a295e4f8220ab278ab2e66b1369d7de77ab1e1c4b	404178	synthetic demo with 384 KiB of nops in one frame, cut at 256 KiB, then more frames (section 3)
 entity-words.normal.mvdz	43588cc355d1a081c754764a230937f62dd647e19cdfbe02c99fa478a83d9cd4	250965	synthetic demo with a packet of 120000 entity words, in descending order
-bad-frame-middle.normal.mvdz	8730f291885695d88deab4e4de6c28b6f3bc8c59ee2f44e550715bc5c91ce5f2	10964	a frame that fails the walk between good ones (section 3.2)
-bad-frame-first.normal.mvdz	27a20e621feec8988fc9e089f667ad08e67b16bd6c273a43f86fb8be3f28503c	5486	a frame that fails the walk first, then good ones
-bad-frame-run.normal.mvdz	6fcaaa632ee51e93fdd01510b4767d7bbf6bb026acb2e42b14c96a3cc6c6a3ee	10980	three frames that fail the walk between good ones
-avoided-failures.normal.mvdz	95181a6c346ff41484cfb9a6bbcfd083cfcb1c3e75158b97f5b21c117e59c596	10985	a temp entity of kind 20 and a command 37 past its payload end, coded as suffixes (section 5.3)
-hostile-size.mvdz	error: corrupt: demo size	-	a claimed size of 2^64 - 1
-hostile-repeated.mvdz	error: corrupt: demo size	-	the segment twice
-hostile-missing.mvdz	error: corrupt: demo size	-	the segment dropped
+bad-frame-middle.normal.mvdz	8730f291885695d88deab4e4de6c28b6f3bc8c59ee2f44e550715bc5c91ce5f2	10964	a player info cut short between good frames: a suffix (section 5.3)
+bad-frame-first.normal.mvdz	27a20e621feec8988fc9e089f667ad08e67b16bd6c273a43f86fb8be3f28503c	5486	a player info cut short first, then good frames
+bad-frame-run.normal.mvdz	6fcaaa632ee51e93fdd01510b4767d7bbf6bb026acb2e42b14c96a3cc6c6a3ee	10980	three frames with a player info cut short between good ones
+avoided-failures.normal.mvdz	8ee954f747e17d137250d05e17149ad5c71751291b62f407324be7e3469718d2	11042	commands whose bodies end past their payload or fail a test, among them 23 and 3 at a payload end: suffixes (section 5.3)
+stored-frame.normal.mvdz	d3c9cd64d443587ceb3782e45fffd02a999686a0dbd6d33539370f3fec343dc7	10	one frame that codes longer than it is: stored, with its duration (section 3.2)
+announce-type1.normal.mvdz	46517f5af098b681080ad21ce8ab971901bccfd6f0ad7dce35e1da96363c9263	8435	float-mvd1 with its server data in a frame of type 1 (section 3.2)
+resync-seven.normal.mvdz	4818f3aff439bccd9ff2cff1d0f8f2e049890dfc6fde59e748e5c83b1fb0e125	470	zeros, 7 frames, zeros, 20 frames: 7 whole frames do not end the stored part
+resync-window-end.normal.mvdz	d8f3ee2dfb4c15d3b846428b868bb90dfb83344bc8b0919629391cf49a61c2a9	262344	zeros, then 8 frames that end at the window end, then 20 more
+slow-row.normal.mvdz	4828a9c23d726385c33bcafd5119945ad4ae2a11e2794c4ed22c83a056f2985c	262144	one 256 KiB frame whose plain bytes fill a row of 256 symbols and then hit its last one: slow to decode
+escapes.cut.mvdz	d5b2a33c09feada00cfc69abdb0a3177f0fece11f22a4fcfbc993bb549453469	7128	escapes coded as three parts, the second stored: other cuts than the encoder's
+claims.mvdz	aa06f3fca58ac614172aaca8ef682f12760f51d3971606d9ebafb2d561441c2c	8325	commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)
+hostile-size.mvdz	error: corrupt: demo size or checksum	-	a claimed size of 2^64 - 1
+hostile-crc.mvdz	error: corrupt: demo size or checksum	-	one bit of the demo CRC flipped
+hostile-repeated.mvdz	error: corrupt: demo size or checksum	-	the segment twice
+hostile-missing.mvdz	error: corrupt: demo size or checksum	-	the segment dropped
 hostile-range-trailing.mvdz	error: corrupt: range end	-	an extra range byte
 hostile-range-short.mvdz	error: corrupt: range input	-	the last range byte dropped
 hostile-state.mvdz	error: corrupt: range state	-	only three bytes of the initial state
@@ -38,10 +47,22 @@ hostile-stop.mvdz	error: corrupt: incomplete file	-	byte 733 inverted
 hostile-length.mvdz	error: corrupt: segment size	-	u32 at 8 set to 4294967295
 hostile-empty.mvdz	error: corrupt: empty segment	-	u32 at 12 set to 0
 hostile-raw-length.mvdz	error: corrupt: segment too large	-	u32 at 12 set to 262145
-hostile-coded-longer.mvdz	error: corrupt: segment mode	-	u32 at 12 set to 1
+hostile-coded-longer.mvdz	error: corrupt: coded length	-	u32 at 12 set to 1
 hostile-range-max.mvdz	error: corrupt: range bits	-	u32 at 25 set to 4294967295
 hostile-cut-0.mvdz	error: corrupt: truncated header	-	first 5 bytes
 hostile-cut-1.mvdz	error: corrupt: incomplete file	-	first 8 bytes
 hostile-cut-2.mvdz	error: corrupt: incomplete file	-	first 11 bytes
-hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 784 bytes
+hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 788 bytes
 hostile-trailing.mvdz	error: corrupt: trailing bytes	-	one byte after the trailer
+hostile-swapped.mvdz	error: corrupt: demo size or checksum	-	the width-switch demo with its first two segments exchanged
+hostile-byte.mvdz	error: corrupt: byte	-	commands demo, byte 1463 set to 250
+hostile-command.mvdz	error: corrupt: command	-	commands demo, byte 37 set to 197
+hostile-duplicate-symbol.mvdz	error: corrupt: duplicate symbol	-	commands demo, byte 29 set to 119
+hostile-empty-suffix.mvdz	error: corrupt: empty suffix	-	commands demo, byte 103 set to 255
+hostile-field-length.mvdz	error: corrupt: field length	-	commands demo, byte 29 set to 0
+hostile-hidden-command.mvdz	error: corrupt: hidden command	-	commands demo, byte 203 set to 219
+hostile-range-interval.mvdz	error: corrupt: range interval	-	commands demo, byte 1159 set to 126
+hostile-residual-bucket.mvdz	error: corrupt: residual bucket	-	commands demo, byte 95 set to 233
+hostile-residual-magnitude.mvdz	error: corrupt: residual magnitude	-	commands demo, byte 196 set to 170
+hostile-residual-width.mvdz	error: corrupt: residual width	-	commands demo, byte 140 set to 41
+hostile-unsupported-field.mvdz	error: corrupt: unsupported field	-	commands demo, byte 176 set to 10

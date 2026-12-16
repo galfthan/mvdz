@@ -2,7 +2,6 @@
 #[non_exhaustive]
 pub enum Error {
     Corrupt(&'static str),
-    DemoTooLarge,
     Internal(&'static str),
     Io(std::io::ErrorKind),
     MemoryLimit(&'static str),
@@ -14,7 +13,6 @@ impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Corrupt(message) => write!(formatter, "corrupt: {message}"),
-            Self::DemoTooLarge => write!(formatter, "demo too large: size or duration overflow"),
             Self::Internal(message) => write!(formatter, "internal: {message}"),
             Self::Io(kind) => write!(formatter, "i/o: {kind}"),
             Self::MemoryLimit(message) => write!(formatter, "memory limit: {message}"),

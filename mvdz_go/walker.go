@@ -4,28 +4,32 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/bits"
+	"sync"
 )
 
 // walk runs the walk of FORMAT.md 5 to 7 over raw in both directions:
 // encoding reads the symbols from raw, decoding fills raw from the coder.
-// On failure frameStart is the offset of the frame that failed.
-func walk(raw []byte, mode byte, coder *rangeCoder) (frameStart int, err error) {
-	walker := &walker{raw: raw, coder: coder, coordSize: 2, angleSize: 1}
+func walk(raw []byte, mode byte, coder *rangeCoder) error {
+	state := walkers.Get().(*walker)
+	defer walkers.Put(state)
+	*state = walker{raw: raw, coder: coder, coordSize: 2, angleSize: 1}
 	if mode != 0 {
-		walker.coordSize = 4
+		state.coordSize = 4
 	}
 	if mode == 2 {
-		walker.angleSize = 2
+		state.angleSize = 2
 	}
 	var lastType, lastTime byte
-	for walker.position < len(raw) {
-		frameStart = walker.position
-		if err := walker.frame(&lastType, &lastTime); err != nil {
-			return frameStart, err
+	for state.position < len(raw) {
+		if err := state.frame(&lastType, &lastTime); err != nil {
+			return err
 		}
 	}
-	return 0, nil
+	return nil
 }
+
+// walkers keeps the state of finished walks to save its allocation.
+var walkers = sync.Pool{New: func() any { return new(walker) }}
 
 // walker is the segment state of FORMAT.md 5 to 7. Each segment starts from
 // zero.
@@ -78,7 +82,13 @@ type track struct {
 
 var usercmdHeader = []byte{23, 0, 0, 0, 1, 0}
 
-const maxTempEntityKind = 13
+const maxTempEntityEffect = 13
+
+const usercmdSize = 29
+
+// playerExtraFlags are model, skin, effects, weapon frame: plain bytes after
+// the axes.
+const playerExtraFlags = 1<<6 | 1<<7 | 1<<10 | 1<<11
 
 // frame is FORMAT.md 5.2.
 func (walker *walker) frame(lastType, lastTime *byte) error {
@@ -139,7 +149,7 @@ func (walker *walker) payload(kind, target, payloadEnd int) error {
 			if walker.position > payloadEnd {
 				return corrupt("short command")
 			}
-			source = nextCommand(walker.raw[walker.position:payloadEnd], kind, walker.coordSize)
+			source = nextCommand(walker.raw[walker.position:payloadEnd], kind, walker.coordSize, walker.angleSize)
 		}
 		command, err := walker.coder.symbol(fieldCommand, (kind*8+first)*64+previous, source)
 		if err != nil {
@@ -220,7 +230,7 @@ func (walker *walker) body(command byte, target int) error {
 	case svcTempEntity:
 		return walker.tempEntity()
 	}
-	bodyLen, isKnown := bodyLen(command, walker.coordSize)
+	bodyLen, isKnown := fixedBodyLen(command, walker.coordSize)
 	if !isKnown {
 		return corrupt("command")
 	}
@@ -268,41 +278,40 @@ func (walker *walker) player() error {
 	}
 	player.time = walker.time
 	player.interval = min(interval, 32767)
-	const extraFlags = 1<<6 | 1<<7 | 1<<10 | 1<<11 // model, skin, effects, weapon frame
-	return walker.plain(bits.OnesCount16(flags & extraFlags))
+	return walker.plain(bits.OnesCount16(flags & playerExtraFlags))
 }
 
 // packetEntities is FORMAT.md 7.2.
 func (walker *walker) packetEntities() error {
-	previous := 512
+	lastNumber := 512
 	for {
-		follower := &walker.follower[previous]
-		low, err := walker.delta(fieldGap, int(*follower), byte(previous))
+		follower := &walker.follower[lastNumber]
+		low, err := walker.delta(fieldGap, int(*follower), byte(lastNumber))
 		if err != nil {
 			return err
 		}
-		*follower = low - byte(previous)
+		*follower = low - byte(lastNumber)
 		high, err := walker.byte(fieldBits, int(walker.bitsHistory[low]))
 		if err != nil {
 			return err
 		}
-		word := uint16(low) | uint16(high)<<8
-		if word == 0 {
+		head := uint16(low) | uint16(high)<<8
+		if head == 0 {
 			return nil
 		}
-		number := int(word & 511)
-		previous = number
+		number := int(head & 511)
+		lastNumber = number
 		walker.bitsHistory[low] = high
-		bits := word &^ 511
-		if bits&(1<<15) != 0 {
+		flags := head &^ 511
+		if flags&(1<<15) != 0 {
 			moreBits, err := walker.byte(fieldMore, int(high))
 			if err != nil {
 				return err
 			}
-			bits |= uint16(moreBits)
+			flags |= uint16(moreBits)
 		}
 		more := uint16(0)
-		if bits&(1<<7) != 0 {
+		if flags&(1<<7) != 0 {
 			moreLow, err := walker.byte(fieldMore, 256)
 			if err != nil {
 				return err
@@ -316,7 +325,7 @@ func (walker *walker) packetEntities() error {
 				more |= uint16(moreHigh) << 8
 			}
 		}
-		if bits&(1<<2) != 0 {
+		if flags&(1<<2) != 0 {
 			err = walker.plain(1)
 		} else if more&(1<<3) != 0 {
 			err = walker.plain(2)
@@ -325,20 +334,20 @@ func (walker *walker) packetEntities() error {
 			return err
 		}
 		entity := &walker.entities[number]
-		if bits&(1<<13) != 0 {
+		if flags&(1<<13) != 0 {
 			if entity.frame, err = walker.delta(fieldEntityFrame, 0, entity.frame); err != nil {
 				return err
 			}
 		}
-		if err := walker.plain(popcount16((bits >> 3) & 7)); err != nil {
+		if err := walker.plain(popcount16((flags >> 3) & 7)); err != nil {
 			return err
 		}
 		for axis, angleBit := range [3]int{0, 12, 1} {
 			origin := &entity.tracks[axis]
-			if err := walker.axis(origin, fieldEntityOrigin, axis, walker.coordSize, bits&(1<<(9+axis)) != 0, origin.velocity); err != nil {
+			if err := walker.axis(origin, fieldEntityOrigin, axis, walker.coordSize, flags&(1<<(9+axis)) != 0, origin.velocity); err != nil {
 				return err
 			}
-			if err := walker.axis(&entity.tracks[3+axis], fieldEntityAngle, axis, walker.angleSize, bits&(1<<angleBit) != 0, 0); err != nil {
+			if err := walker.axis(&entity.tracks[3+axis], fieldEntityAngle, axis, walker.angleSize, flags&(1<<angleBit) != 0, 0); err != nil {
 				return err
 			}
 		}
@@ -367,7 +376,7 @@ func (walker *walker) sound() error {
 		tracks = &walker.players[number-1].tracks
 	}
 	for axis := range 3 {
-		if _, _, err := walker.value(fieldSoundOrigin, int(sound), walker.coordSize, tracks[axis].last); err != nil {
+		if _, _, err := walker.predicted(fieldSoundOrigin, int(sound), walker.coordSize, tracks[axis].last); err != nil {
 			return err
 		}
 	}
@@ -376,19 +385,19 @@ func (walker *walker) sound() error {
 
 // tempEntity is FORMAT.md 7.3: a beam from a player, then a point from the last.
 func (walker *walker) tempEntity() error {
-	kind, err := walker.byte(fieldKind, 0)
+	effect, err := walker.byte(fieldEffect, 0)
 	if err != nil {
 		return err
 	}
-	if kind > maxTempEntityKind {
+	if effect > maxTempEntityEffect {
 		return corrupt("unsupported field")
 	}
-	if kind == 2 || kind == 12 {
+	if effect == 2 || effect == 12 {
 		if err := walker.plain(1); err != nil {
 			return err
 		}
 	}
-	if kind == 5 || kind == 6 || kind == 9 {
+	if effect == 5 || effect == 6 || effect == 9 {
 		number, err := walker.word(fieldChannel, 2, 2)
 		if err != nil {
 			return err
@@ -398,13 +407,13 @@ func (walker *walker) tempEntity() error {
 			if 1 <= number && number <= 32 {
 				prediction = walker.players[number-1].tracks[axis].last
 			}
-			if walker.point[axis], _, err = walker.value(fieldTempOrigin, 0, walker.coordSize, prediction); err != nil {
+			if walker.point[axis], _, err = walker.predicted(fieldTempOrigin, 0, walker.coordSize, prediction); err != nil {
 				return err
 			}
 		}
 	}
 	for axis := range walker.point {
-		if walker.point[axis], _, err = walker.value(fieldTempOrigin, int(kind)+1, walker.coordSize, walker.point[axis]); err != nil {
+		if walker.point[axis], _, err = walker.predicted(fieldTempOrigin, int(effect)+1, walker.coordSize, walker.point[axis]); err != nil {
 			return err
 		}
 	}
@@ -447,8 +456,8 @@ func (walker *walker) axis(track *track, field field, axis, size int, isSent boo
 		track.residual = 0
 		return nil
 	}
-	context := (axis*16+velocityWidth(track.velocity))*24 + min(int(bucket(track.residual)), 23)
-	value, residual, err := walker.value(field, context, size, track.last+uint32(change))
+	context := (axis*16+velocityBitLength(track.velocity))*24 + min(int(bucket(track.residual)), 23)
+	value, residual, err := walker.predicted(field, context, size, track.last+uint32(change))
 	if err != nil {
 		return err
 	}
@@ -462,8 +471,8 @@ func (walker *walker) axis(track *track, field field, axis, size int, isSent boo
 	return nil
 }
 
-// value is FORMAT.md 6: the value and its residual.
-func (walker *walker) value(field field, context, size int, prediction uint32) (uint32, int32, error) {
+// predicted is FORMAT.md 6: the value and its residual.
+func (walker *walker) predicted(field field, context, size int, prediction uint32) (uint32, int32, error) {
 	valueBytes, err := walker.take(size)
 	if err != nil {
 		return 0, 0, err
@@ -560,42 +569,137 @@ func (walker *walker) take(count int) ([]byte, error) {
 }
 
 // nextCommand is the command the encoder chooses at the start of rest, the
-// unread bytes of the payload, FORMAT.md 5.3: 255 also for a body that would
-// fail on the bytes ahead.
-func nextCommand(rest []byte, kind, coordSize int) byte {
+// unread bytes of the payload, FORMAT.md 5.3: the command if its whole layout
+// fits in rest and passes its tests, else 255.
+func nextCommand(rest []byte, kind, coordSize, angleSize int) byte {
 	if len(rest) == 0 {
 		return 0
 	}
 	if kind == 7 {
-		isUsercmd := len(rest) >= 29 && bytes.HasPrefix(rest, usercmdHeader)
-		for offset := 9; isUsercmd && offset < 21; offset += 4 {
-			_, isUsercmd = gridFromFloat32Bits(binary.LittleEndian.Uint32(rest[offset:]))
-		}
-		if isUsercmd {
+		if isUsercmd(rest) {
 			return 1
 		}
 		return 255
 	}
-	command := rest[0]
-	isWalkable := false
-	switch command {
-	case 6, svcPlayerInfo, svcPacketEntities, 48:
-		isWalkable = true
-	case svcTempEntity:
-		isWalkable = len(rest) > 1 && rest[1] <= maxTempEntityKind
-	default:
-		bodyLen, isKnown := bodyLen(command, coordSize)
-		isWalkable = isKnown && bodyLen < len(rest)
-	}
-	if isWalkable {
-		return command
+	commandLen, isWalkable := commandLen(rest, coordSize, angleSize)
+	if isWalkable && commandLen <= len(rest) {
+		return rest[0]
 	}
 	return 255
 }
 
-// bodyLen is the body length of a command of FORMAT.md 5.4 with a body of
+func isUsercmd(rest []byte) bool {
+	if len(rest) < usercmdSize || !bytes.HasPrefix(rest, usercmdHeader) {
+		return false
+	}
+	for offset := 9; offset < 21; offset += 4 {
+		if _, isGrid := gridFromFloat32Bits(binary.LittleEndian.Uint32(rest[offset:])); !isGrid {
+			return false
+		}
+	}
+	return true
+}
+
+// commandLen is the length of the command at the start of rest with its
+// body, as the walk reads it; false for an unknown command, a failed test or
+// a packet that runs past rest.
+func commandLen(rest []byte, coordSize, angleSize int) (int, bool) {
+	body := rest[1:]
+	bodyLen := 0
+	switch command := rest[0]; command {
+	case svcPlayerInfo:
+		if len(body) < 3 {
+			return 0, false
+		}
+		flags := binary.LittleEndian.Uint16(body[1:])
+		bodyLen = 4 + bits.OnesCount16(flags&7)*coordSize + bits.OnesCount16(flags&0o70)*2 +
+			bits.OnesCount16(flags&playerExtraFlags)
+	case svcPacketEntities, 48:
+		position := 0
+		if command == 48 {
+			position = 1
+		}
+		var isWhole bool
+		bodyLen, isWhole = entitiesLen(body, position, coordSize, angleSize)
+		if !isWhole {
+			return 0, false
+		}
+	case 6:
+		if len(body) < 2 {
+			return 0, false
+		}
+		bodyLen = 3 + bits.OnesCount8(body[1]>>6) + 3*coordSize
+	case svcTempEntity:
+		if len(body) < 1 || body[0] > maxTempEntityEffect {
+			return 0, false
+		}
+		beamLen := 0
+		switch body[0] {
+		case 2, 12:
+			beamLen = 1
+		case 5, 6, 9:
+			beamLen = 2 + 3*coordSize
+		}
+		bodyLen = 1 + beamLen + 3*coordSize
+	default:
+		var isKnown bool
+		bodyLen, isKnown = fixedBodyLen(command, coordSize)
+		if !isKnown {
+			return 0, false
+		}
+	}
+	return 1 + bodyLen, true
+}
+
+// entitiesLen is FORMAT.md 7.2: the bytes of the updates from position
+// through the terminator; false if they run past body.
+func entitiesLen(body []byte, position, coordSize, angleSize int) (int, bool) {
+	for {
+		if position+2 > len(body) {
+			return 0, false
+		}
+		flags := binary.LittleEndian.Uint16(body[position:])
+		position += 2
+		if flags == 0 {
+			return position, true
+		}
+		flags &^= 511
+		if flags&(1<<15) != 0 {
+			if position >= len(body) {
+				return 0, false
+			}
+			flags |= uint16(body[position])
+			position++
+		}
+		more := uint16(0)
+		if flags&(1<<7) != 0 {
+			if position >= len(body) {
+				return 0, false
+			}
+			more = uint16(body[position])
+			position++
+			if more&(1<<7) != 0 {
+				if position >= len(body) {
+					return 0, false
+				}
+				more |= uint16(body[position]) << 8
+				position++
+			}
+		}
+		if flags&(1<<2) != 0 {
+			position++
+		} else if more&(1<<3) != 0 {
+			position += 2
+		}
+		position += bits.OnesCount16(flags&(1<<13|7<<3)) + bits.OnesCount16(flags&(7<<9))*coordSize +
+			bits.OnesCount16(flags&(1<<12|3))*angleSize + bits.OnesCount16(more&7) +
+			3*boolInt(more&(1<<10) != 0)
+	}
+}
+
+// fixedBodyLen is the body length of a command of FORMAT.md 5.4 with a body of
 // fixed length, all plain bytes but command 3.
-func bodyLen(command byte, coordSize int) (int, bool) {
+func fixedBodyLen(command byte, coordSize int) (int, bool) {
 	switch command {
 	case 1, 27, 28, 34, 35:
 		return 0, true
@@ -619,8 +723,8 @@ func difference(value, prediction uint32, size int) int32 {
 	return int32((value-prediction)<<shift) >> shift
 }
 
-// velocityWidth is the bit length of the magnitude, at most 15.
-func velocityWidth(velocity int32) int {
+// velocityBitLength is the bit length of the magnitude, at most 15.
+func velocityBitLength(velocity int32) int {
 	magnitude := uint32(velocity)
 	if velocity < 0 {
 		magnitude = -magnitude

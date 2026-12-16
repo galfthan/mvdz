@@ -18,7 +18,6 @@ mod error;
 mod fields;
 mod format;
 mod math;
-mod memory;
 mod parallel;
 mod protocol;
 mod range;

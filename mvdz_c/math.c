@@ -1,4 +1,4 @@
-static uint32_t bit_width(uint32_t value) {
+static uint32_t bit_length(uint32_t value) {
     uint32_t width = 0;
     while (value != 0) {
         value >>= 1;
@@ -18,7 +18,7 @@ static uint32_t bucket(int32_t value) {
     if (value == 0) {
         return 0;
     }
-    return 2 * bit_width(magnitude(value)) - 1 + (value < 0 ? 1u : 0u);
+    return 2 * bit_length(magnitude(value)) - 1 + (value < 0 ? 1u : 0u);
 }
 
 /* The low size_bits of bits as a signed value, by sign extension without signed shifts. */
@@ -38,7 +38,7 @@ static uint32_t grid_to_f32_bits(uint16_t grid) {
     bool is_negative = grid >= 0x8000;
     uint32_t grid_magnitude = is_negative ? 0x10000u - grid : grid;
     uint32_t product = grid_magnitude * 45;
-    uint32_t width = bit_width(product);
+    uint32_t width = bit_length(product);
     uint32_t exponent = width + 113;
     uint32_t fraction = (product << (24 - width)) & 0x7fffff;
     return (is_negative ? UINT32_C(1) << 31 : 0) | exponent << 23 | fraction;

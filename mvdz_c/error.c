@@ -8,6 +8,11 @@ static mvdz_error corrupt(const char *rule) {
     return error;
 }
 
+static mvdz_error read_failed(const char *message) {
+    mvdz_error error = {MVDZ_IO, message};
+    return error;
+}
+
 static mvdz_error out_of_memory(void) {
     mvdz_error error = {MVDZ_MEMORY_LIMIT, "out of memory"};
     return error;

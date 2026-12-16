@@ -34,7 +34,7 @@ encoders write the same bytes.
   - Format term: `FORMAT.md`'s word (section 1 lists them), the same in the spec, Rust, Go and C. Only casing differs.
   - General programming context (lengths, cursors, reading, writing, errors, constructors, tests): the word the language's standard library uses for that context. The implementations may differ here: `Decoder::new` / `NewReader`, `read_u16` / `readUint16`, `write_u32` / `binary.LittleEndian.AppendUint32`.
   - Neither: one word, the same on both sides.
-- Go's flat package prefixes the Rust module word where the bare word is ambiguous: `rans::Table` / `ransTable`, `lz::parse` / `lzParse`, `streams::TIME` / `streamTime`. C's unity build is flat too: the Go name in `snake_case` (`lz_expand`, `STREAM_TIME`).
+- Go's flat package prefixes the Rust module word where the bare word is ambiguous: `range::Coder` / `rangeCoder`, `segment::decode` / `decodeSegment`. C's unity build is flat too: the Go name in `snake_case` (`range_coder`, `decode_segment`).
 - `size`: bytes fixed by the format or a type (`header_size`, `coord_size`). `len`: bytes of this particular data, measured or read from a length field (`raw_len`, `payload_len`). The demo's byte count is `size`.
 - `count`: items. `total`: a sum. `max_*`: a limit.
 - `position`: a moving cursor. `offset`: a distance in bytes from a start, never qualified by `len`. `index`: an array element. `number`: a wire number. `id`: a stream id.

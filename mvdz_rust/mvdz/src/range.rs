@@ -26,7 +26,7 @@ pub(crate) enum Field {
     Channel,
     Sound,
     SoundOrigin,
-    Kind,
+    Effect,
     TempOrigin,
     User,
     UserByte,
@@ -39,7 +39,7 @@ impl Field {
     fn context_count(self) -> usize {
         const AXIS: usize = (2 * 16 + 15) * 24 + 23 + 1;
         match self {
-            Self::Header | Self::EntityFrame | Self::StatIndex | Self::Kind => 1,
+            Self::Header | Self::EntityFrame | Self::StatIndex | Self::Effect => 1,
             Self::Length => 3,
             Self::Mask | Self::Channel => 4,
             Self::Sound => 8,
@@ -139,18 +139,20 @@ impl<'a, const IS_ENCODE: bool> Coder<'a, IS_ENCODE> {
         if symbol == 0 {
             return Ok(0);
         }
-        let count = u32::from(symbol - 1) / 2;
-        let mut value = self.interval.bits::<IS_ENCODE>(count.min(16), magnitude)?;
-        if count > 16 {
+        let exponent = u32::from(symbol - 1) / 2;
+        let mut value = self
+            .interval
+            .bits::<IS_ENCODE>(exponent.min(16), magnitude)?;
+        if exponent > 16 {
             value |= self
                 .interval
-                .bits::<IS_ENCODE>(count - 16, magnitude >> 16)?
+                .bits::<IS_ENCODE>(exponent - 16, magnitude >> 16)?
                 << 16;
         }
-        if count == 31 && (symbol != 64 || value != 0) {
+        if exponent == 31 && (symbol != 64 || value != 0) {
             return corrupt("residual magnitude");
         }
-        let signed = (value | 1 << count).cast_signed();
+        let signed = (value | 1 << exponent).cast_signed();
         Ok(if symbol & 1 == 0 {
             signed.wrapping_neg()
         } else {

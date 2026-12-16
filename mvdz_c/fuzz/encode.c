@@ -12,7 +12,7 @@ typedef struct bytes_buffer {
     size_t position;
 } bytes_buffer;
 
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     bytes_buffer *input = context;
     size_t unread = input->len - input->position;
     size_t count = len < unread ? len : unread;
@@ -20,7 +20,7 @@ static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
         memcpy(buffer, input->data + input->position, count);
     }
     input->position += count;
-    return count;
+    return (ptrdiff_t)count;
 }
 
 static bool append_bytes(void *context, const uint8_t *bytes, size_t len) {

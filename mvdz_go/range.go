@@ -1,6 +1,9 @@
 package mvdz
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"sync"
+)
 
 // field is a model family, FORMAT.md 4. The values are not serialized.
 type field int
@@ -28,7 +31,7 @@ const (
 	fieldChannel
 	fieldSound
 	fieldSoundOrigin
-	fieldKind
+	fieldEffect
 	fieldTempOrigin
 	fieldUser
 	fieldUserByte
@@ -63,7 +66,7 @@ var contextCount = [fieldPlain + 1]int{
 	fieldChannel:      4,
 	fieldSound:        8,
 	fieldSoundOrigin:  256,
-	fieldKind:         1,
+	fieldEffect:       1,
 	fieldTempOrigin:   15,
 	fieldUser:         1024,
 	fieldUserByte:     2560,
@@ -83,19 +86,45 @@ type rangeCoder struct {
 	interval interval
 }
 
+// coders keeps the models of finished segments: a segment of a few bytes
+// would otherwise allocate and clear megabytes of rows.
+var coders = sync.Pool{New: func() any { return new(rangeCoder) }}
+
+// newRangeEncoder is given back with release once its range bytes are copied.
 func newRangeEncoder() *rangeCoder {
-	return &rangeCoder{isEncode: true, interval: interval{width: 1<<32 - 1}}
+	coder := emptyCoder()
+	coder.isEncode = true
+	coder.interval = interval{output: coder.interval.output[:0], width: 1<<32 - 1}
+	return coder
 }
 
+// newRangeDecoder is given back with release.
 func newRangeDecoder(body []byte) (*rangeCoder, error) {
 	if len(body) < 4 {
 		return nil, corrupt("range state")
 	}
-	return &rangeCoder{interval: interval{
+	coder := emptyCoder()
+	coder.interval = interval{
 		input: body[4:],
 		value: binary.BigEndian.Uint32(body),
 		width: 1<<32 - 1,
-	}}, nil
+	}
+	return coder, nil
+}
+
+func emptyCoder() *rangeCoder {
+	coder := coders.Get().(*rangeCoder)
+	coder.isEncode = false
+	coder.fallback = [fieldPlain + 256]row{}
+	for index := range coder.models {
+		coder.models[index] = coder.models[index][:0]
+	}
+	coder.entries = coder.entries[:0]
+	return coder
+}
+
+func (coder *rangeCoder) release() {
+	coders.Put(coder)
 }
 
 // finish gives the encoder's range bytes, or checks the decoder's end.
@@ -162,22 +191,22 @@ func (coder *rangeCoder) residual(field field, context int, source int32) (int32
 	if symbol == 0 {
 		return 0, nil
 	}
-	count := uint32(symbol-1) / 2
-	value, err := coder.interval.bits(coder.isEncode, min(count, 16), magnitude)
+	exponent := uint32(symbol-1) / 2
+	value, err := coder.interval.bits(coder.isEncode, min(exponent, 16), magnitude)
 	if err != nil {
 		return 0, err
 	}
-	if count > 16 {
-		high, err := coder.interval.bits(coder.isEncode, count-16, magnitude>>16)
+	if exponent > 16 {
+		high, err := coder.interval.bits(coder.isEncode, exponent-16, magnitude>>16)
 		if err != nil {
 			return 0, err
 		}
 		value |= high << 16
 	}
-	if count == 31 && (symbol != 64 || value != 0) {
+	if exponent == 31 && (symbol != 64 || value != 0) {
 		return 0, corrupt("residual magnitude")
 	}
-	signed := int32(value | 1<<count)
+	signed := int32(value | 1<<exponent)
 	if symbol&1 == 0 {
 		signed = -signed
 	}

@@ -10,7 +10,6 @@ library is `mvdz`, the CLI is `mvdz_cli` (binary `mvdz`).
 impl Encoder {
     pub fn new() -> Self
     pub fn max_threads(self, max_threads: u8) -> Self     // 0, the default: one per core
-    pub fn max_memory(self, max_memory: u64) -> Self      // bytes, approximate; default none
     pub fn encode(&self, input: impl Read, output: impl Write) -> Result<()>
 }
 
@@ -18,19 +17,19 @@ impl Encoder {
 impl<R: Read> Decoder<R> {
     pub fn new(input: R) -> Result<Self>                  // reads the header
     pub fn max_threads(self, max_threads: u8) -> Self     // 0, the default: one per core
-    pub fn max_memory(self, max_memory: u64) -> Self      // default 64 MiB, at least one segment
 }
 
 impl Trailer {
     pub fn read(input: impl Read + Seek) -> Result<Self>
     pub fn size(&self) -> u64
     pub fn duration(&self) -> Duration
+    pub fn crc32(&self) -> u32                            // checked by decoding
     pub fn sha256(&self) -> &[u8; 32]                     // a claim: not checked by decoding
 }
 
 pub enum Error {
-    Corrupt(&'static str), DemoTooLarge, Internal(&'static str), Io(io::ErrorKind),
-    MemoryLimit(&'static str), NotMvdz, UnsupportedVersion,
+    Corrupt(&'static str), Internal(&'static str), Io(io::ErrorKind),
+    MemoryLimit(&'static str), NotMvdz, UnsupportedVersion,   // MemoryLimit: out of memory
 }
 pub type Result<T> = std::result::Result<T, Error>;
 ```
@@ -54,13 +53,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 In memory: give `encode` a `std::io::Cursor` over the demo and a `Vec` to write to, and
-call `read_to_end` on a `Decoder` over a slice. Settings chain:
-`Encoder::new().max_threads(4).max_memory(64 << 20)`, and the same two on a `Decoder`.
-`Trailer::read(file)` gives the claimed size, duration and SHA-256 without decoding.
+call `read_to_end` on a `Decoder` over a slice. `Encoder::new().max_threads(4)`, and
+the same on a `Decoder`: each thread holds one segment of at most 256 KiB and its models.
+`Trailer::read(file)` gives the size, duration, CRC-32 and SHA-256 without decoding.
 
 Decoders never panic on corrupt input; they return an error. `Decoder` yields only
 checked bytes: each segment's CRC-32 is checked before its bytes are returned, the
-demo size before the end.
+demo size and CRC-32 before the end.
 
 Decoding during a download: the input fails with `ErrorKind::WouldBlock` when no bytes
 have arrived, `read` passes it on, call `read` again. `Decoder::new` needs the whole
@@ -69,8 +68,8 @@ header (8 bytes).
 ## Command line
 
 ```
-mvdz compress   [-j threads] [-M mebibytes] [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
-mvdz decompress [-j threads] [-M mebibytes] [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
+mvdz compress   [-j threads] [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
+mvdz decompress [-j threads] [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
 mvdz info       file.mvdz...                 trailer as JSON
 ```
 

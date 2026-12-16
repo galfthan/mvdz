@@ -1,4 +1,5 @@
 use super::common::*;
+use crate::Error;
 use crate::format::{HEADER_SIZE, TRAILER_SIZE, Trailer};
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
@@ -29,6 +30,7 @@ fn trailer_describes_the_demo() -> anyhow::Result<()> {
             .map(u64::from)
             .sum();
         assert_eq!(Duration::from_millis(segment_durations), trailer.duration());
+        assert_eq!(trailer.crc32(), crc32fast::hash(&demo));
         assert_eq!(*trailer.sha256(), <[u8; 32]>::from(Sha256::digest(&demo)));
         assert_eq!(trailer.bytes(), file[file.len() - TRAILER_SIZE..]);
         assert_eq!(parts(&file)?.trailer, trailer);
@@ -52,9 +54,10 @@ fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     assert!(file_parts.segments.len() >= 3);
     assert_eq!(file_parts.build(), file);
     #[expect(clippy::type_complexity, reason = "a table of named edits")]
-    let cases: [(&str, fn(&Trailer) -> Trailer); 2] = [
+    let cases: [(&str, fn(&Trailer) -> Trailer); 3] = [
         ("size + 1", |trailer| with_size(trailer, trailer.size() + 1)),
         ("size - 1", |trailer| with_size(trailer, trailer.size() - 1)),
+        ("crc", |trailer| with_crc32(trailer, trailer.crc32() ^ 1)),
     ];
     for (what, edit) in cases {
         let mut edited = file_parts.clone();
@@ -73,9 +76,12 @@ fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     let mut trailing = file.clone();
     trailing.push(0);
     assert!(readers_agree(&trailing, "trailing byte").is_none());
-    let mut edited = file_parts;
+    let mut edited = file_parts.clone();
     edited.segments.pop();
     assert!(readers_agree(&edited.build(), "dropped segment").is_none());
+    let mut edited = file_parts;
+    edited.segments.swap(1, 2);
+    assert!(readers_agree(&edited.build(), "swapped segments").is_none());
     let mut other_version = file.clone();
     other_version[4] = 2;
     assert_matches!(
@@ -175,10 +181,25 @@ fn sha256_is_not_checked_on_decode() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Short files: the same error kind as the decoder.
 #[test]
 fn trailer_cannot_overlap_header() -> anyhow::Result<()> {
-    let mut bytes = crate::encode(&[], 1)?;
-    bytes.remove(HEADER_SIZE);
-    assert!(Trailer::read(Cursor::new(&bytes)).is_err());
+    let file = crate::encode(&[], 1)?;
+    assert_eq!(file.len(), HEADER_SIZE + TRAILER_SIZE);
+    for len in [0, 3, 4, 8, 30, HEADER_SIZE + TRAILER_SIZE - 1] {
+        let short = &file[..len];
+        let trailer_error = Trailer::read(Cursor::new(short)).err();
+        let decoder_error = crate::decode(short, 1).err();
+        let is_same_kind = match (trailer_error, decoder_error) {
+            (Some(Error::Corrupt(_)), Some(Error::Corrupt(_))) => true,
+            (trailer_error, decoder_error) => {
+                trailer_error.is_some() && trailer_error == decoder_error
+            }
+        };
+        assert!(
+            is_same_kind,
+            "{len} bytes: {trailer_error:?}, {decoder_error:?}"
+        );
+    }
     Ok(())
 }

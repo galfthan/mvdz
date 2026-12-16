@@ -6,11 +6,30 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, ErrorKind, Read};
 
 pub(crate) fn with_size(trailer: &Trailer, size: u64) -> Trailer {
-    Trailer::new(size, duration_ms(trailer), *trailer.sha256())
+    Trailer::new(
+        size,
+        duration_ms(trailer),
+        trailer.crc32(),
+        *trailer.sha256(),
+    )
+}
+
+pub(crate) fn with_crc32(trailer: &Trailer, crc32: u32) -> Trailer {
+    Trailer::new(
+        trailer.size(),
+        duration_ms(trailer),
+        crc32,
+        *trailer.sha256(),
+    )
 }
 
 pub(crate) fn with_sha256(trailer: &Trailer, sha256: [u8; 32]) -> Trailer {
-    Trailer::new(trailer.size(), duration_ms(trailer), sha256)
+    Trailer::new(
+        trailer.size(),
+        duration_ms(trailer),
+        trailer.crc32(),
+        sha256,
+    )
 }
 
 fn duration_ms(trailer: &Trailer) -> u64 {
@@ -26,7 +45,12 @@ pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
         segments.push(segment);
     }
     Parts {
-        trailer: Trailer::new(source.len() as u64, 0, Sha256::digest(source).into()),
+        trailer: Trailer::new(
+            source.len() as u64,
+            0,
+            crc32fast::hash(source),
+            Sha256::digest(source).into(),
+        ),
         segments,
     }
     .build()

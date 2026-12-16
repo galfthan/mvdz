@@ -4,6 +4,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 
 enum { MAX_LINE_LEN = 1024, HEX_SHA256_SIZE = 2 * SHA256_SIZE + 1 };
 
@@ -17,6 +18,7 @@ typedef struct bytes_input {
     const uint8_t *data;
     size_t len;
     size_t position;
+    size_t max_read_len; /* 0: no limit */
 } bytes_input;
 
 static int failure_count;
@@ -36,7 +38,12 @@ static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t 
 static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
                         const file_bytes *file);
 static void test_encode_stops(void);
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len);
+static void test_short_reads(const char *vectors_directory);
+static void test_read_errors(void);
+static void test_slow_row(const char *vectors_directory);
+static ptrdiff_t read_failing(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_too_much(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len);
 static bool collect_segment(void *context, const uint8_t *bytes, size_t len);
 static bool refuse_segment(void *context, const uint8_t *bytes, size_t len);
 static void expect(bool is_passing, const char *format, ...);
@@ -56,6 +63,9 @@ int main(int argument_count, char **arguments) {
     test_vectors(vectors_directory);
     test_decode_stops(vectors_directory);
     test_encode_stops();
+    test_short_reads(vectors_directory);
+    test_read_errors();
+    test_slow_row(vectors_directory);
     if (failure_count != 0) {
         printf("FAILED: %d\n", failure_count);
         return 1;
@@ -275,7 +285,7 @@ static void test_vector(const char *vectors_directory, char *line) {
 static void test_decode_stops(const char *vectors_directory) {
     file_bytes file = read_file(vectors_directory, "duel.normal.mvdz");
     int call_count = 0;
-    bytes_input input = {file.data, file.len, 0};
+    bytes_input input = {file.data, file.len, 0, 0};
     mvdz_error error = mvdz_decode(read_bytes_from, &input, refuse_segment, &call_count);
     expect(error.kind == MVDZ_STOPPED && call_count == 1, "stop: kind %d after %d calls",
            (int)error.kind, call_count);
@@ -286,10 +296,10 @@ static void test_decode_stops(const char *vectors_directory) {
 static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
                         const file_bytes *file) {
     file_bytes encoded = {NULL, 0};
-    bytes_input input = {demo, demo_size, 0};
+    bytes_input input = {demo, demo_size, 0, 0};
     mvdz_error error = mvdz_encode(read_bytes_from, &input, collect_segment, &encoded);
     expect(error.kind == MVDZ_OK, "%s: encode: %s", name, error.message);
-    bool is_hand_made = strcmp(name, "framed-as-stored.mvdz") == 0;
+    bool is_hand_made = strstr(name, ".normal.") == NULL;
     bool is_equal = encoded.len == file->len && memcmp(encoded.data, file->data, file->len) == 0;
     expect(is_hand_made || is_equal, "%s: encoded to %lu bytes, not the %lu of the vector", name,
            (unsigned long)encoded.len, (unsigned long)file->len);
@@ -306,17 +316,62 @@ static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
 static void test_encode_stops(void) {
     static const uint8_t demo[10] = {0, 2};
     int call_count = 0;
-    bytes_input input = {demo, sizeof demo, 0};
+    bytes_input input = {demo, sizeof demo, 0, 0};
     mvdz_error error = mvdz_encode(read_bytes_from, &input, refuse_segment, &call_count);
     expect(error.kind == MVDZ_STOPPED && call_count == 1, "encode stop: kind %d after %d calls",
            (int)error.kind, call_count);
+}
+
+/* Reads of a few bytes give the same demo and file as whole reads. */
+static void test_short_reads(const char *vectors_directory) {
+    file_bytes file = read_file(vectors_directory, "duel.normal.mvdz");
+    file_bytes demo = {NULL, 0};
+    bytes_input input = {file.data, file.len, 0, 7};
+    mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &demo);
+    expect(error.kind == MVDZ_OK && demo.len == 2027927, "short reads: decoded %lu bytes, %s",
+           (unsigned long)demo.len, error.message);
+    file_bytes encoded = {NULL, 0};
+    bytes_input demo_input = {demo.data, demo.len, 0, 1000};
+    error = mvdz_encode(read_bytes_from, &demo_input, collect_segment, &encoded);
+    bool is_equal = encoded.len == file.len && memcmp(encoded.data, file.data, file.len) == 0;
+    expect(error.kind == MVDZ_OK && is_equal, "short reads: encoded %lu bytes, %s",
+           (unsigned long)encoded.len, error.message);
+    free(encoded.data);
+    free(demo.data);
+    free(file.data);
+}
+
+static void test_read_errors(void) {
+    mvdz_read reads[2] = {read_failing, read_too_much};
+    for (uint32_t index = 0; index < 2; index++) {
+        file_bytes output = {NULL, 0};
+        mvdz_error decoded = mvdz_decode(reads[index], NULL, collect_segment, &output);
+        mvdz_error encoded = mvdz_encode(reads[index], NULL, collect_segment, &output);
+        expect(decoded.kind == MVDZ_IO && encoded.kind == MVDZ_IO, "read %u: kinds %d and %d",
+               (unsigned)index, (int)decoded.kind, (int)encoded.kind);
+        free(output.data);
+    }
+}
+
+/* The format bounds work per segment only: a generous bound catches a quadratic decoder. */
+static void test_slow_row(const char *vectors_directory) {
+    file_bytes file = read_file(vectors_directory, "slow-row.normal.mvdz");
+    clock_t start = clock();
+    uint8_t *demo;
+    size_t demo_size;
+    mvdz_error error = decode_whole(&demo, &demo_size, file.data, file.len);
+    double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+    expect(error.kind == MVDZ_OK && demo_size == MAX_RAW_LEN && seconds < 10,
+           "slow row: %lu bytes in %.1f s", (unsigned long)demo_size, seconds);
+    free(demo);
+    free(file.data);
 }
 
 /* The demo as one buffer, freed with free(); NULL after an error. */
 static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t *file,
                                size_t file_len) {
     file_bytes collected = {NULL, 0};
-    bytes_input input = {file, file_len, 0};
+    bytes_input input = {file, file_len, 0, 0};
     mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &collected);
     if (error.kind != MVDZ_OK) {
         free(collected.data);
@@ -328,15 +383,31 @@ static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t 
     return error;
 }
 
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     bytes_input *input = context;
     size_t unread = input->len - input->position;
     size_t count = len < unread ? len : unread;
+    if (input->max_read_len != 0 && count > input->max_read_len) {
+        count = input->max_read_len;
+    }
     if (count != 0) {
         memcpy(buffer, input->data + input->position, count);
     }
     input->position += count;
-    return count;
+    return (ptrdiff_t)count;
+}
+
+static ptrdiff_t read_failing(void *context, uint8_t *buffer, size_t len) {
+    (void)context;
+    (void)buffer;
+    (void)len;
+    return -1;
+}
+
+static ptrdiff_t read_too_much(void *context, uint8_t *buffer, size_t len) {
+    (void)context;
+    memset(buffer, 0, len);
+    return (ptrdiff_t)len + 1;
 }
 
 static bool collect_segment(void *context, const uint8_t *bytes, size_t len) {

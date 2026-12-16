@@ -4,18 +4,16 @@ package mvdz
 
 import (
 	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"runtime"
 )
 
 // Reader decodes an MVDZ file to the demo it holds.
 type Reader struct {
-	// MaxMemory, in bytes and approximate, lowers the segments decoded at once
-	// to stay within it, never below one. 0, the default, is 64 MiB.
-	MaxMemory int64
-
 	input       io.Reader
-	rawTotal    uint64   // of the segments decoded
+	rawTotal    uint64 // of the segments decoded
+	demoCRC32   uint32
 	pending     []byte   // a segment length read ahead of a batch
 	ready       [][]byte // decoded and checked segments, in order
 	deferredErr error    // met after them
@@ -68,9 +66,8 @@ func (reader *Reader) nextSegment() ([]byte, error) {
 // decodeBatch decodes up to a segment per thread together. The segments
 // before one that fails are still delivered.
 func (reader *Reader) decodeBatch() {
-	batchLen := segmentsInFlight(reader.maxMemory(), runtime.GOMAXPROCS(0))
 	var batch [][]byte
-	for len(batch) < batchLen {
+	for len(batch) < runtime.GOMAXPROCS(0) {
 		fields, err := reader.readSegment(len(batch) == 0)
 		if err != nil {
 			reader.deferredErr = err
@@ -92,6 +89,7 @@ func (reader *Reader) decodeBatch() {
 			return
 		}
 		reader.rawTotal += uint64(len(raw))
+		reader.demoCRC32 = crc32.Update(reader.demoCRC32, crc32.IEEETable, raw)
 		reader.ready = append(reader.ready, raw)
 	}
 }
@@ -135,8 +133,8 @@ func (reader *Reader) finish() error {
 	if err != nil {
 		return err
 	}
-	if trailer.Size != reader.rawTotal {
-		return corrupt("demo size")
+	if trailer.Size != reader.rawTotal || trailer.CRC32 != reader.demoCRC32 {
+		return corrupt("demo size or checksum")
 	}
 	var trailing [1]byte
 	count, err := io.ReadFull(reader.input, trailing[:])
@@ -147,24 +145,4 @@ func (reader *Reader) finish() error {
 		return err
 	}
 	return io.EOF
-}
-
-const defaultMaxMemory = 64 << 20
-
-func (reader *Reader) maxMemory() int64 {
-	if reader.MaxMemory <= 0 {
-		return defaultMaxMemory
-	}
-	return reader.MaxMemory
-}
-
-// segmentsInFlight is a segment per thread within maxMemory, at least one;
-// 0 or less is no limit. The memory of a segment is an estimate: the format
-// bounds memory independently of it.
-func segmentsInFlight(maxMemory int64, threads int) int {
-	const segmentMemory = 8 << 20
-	if maxMemory <= 0 {
-		return threads
-	}
-	return int(min(max(maxMemory/segmentMemory, 1), int64(threads)))
 }

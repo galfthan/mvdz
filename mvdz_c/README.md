@@ -10,9 +10,9 @@ tools.
 ```c
 #include "mvdz.h"
 
-/* supplies the input in order: fills buffer with len bytes and returns the count, less
-   than len only at the end */
-typedef size_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
+/* supplies the input in order: puts up to len bytes in buffer and returns the count,
+   0 only at the end, negative on a read error (MVDZ_IO); short counts are read again */
+typedef ptrdiff_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
 
 /* receives the output in order, a segment at a time; segment is valid during the
    call; returning false stops (MVDZ_STOPPED) */
@@ -29,7 +29,7 @@ typedef struct mvdz_error {
 } mvdz_error;
 
 typedef enum mvdz_error_kind {
-    MVDZ_OK, MVDZ_CORRUPT, MVDZ_INTERNAL, MVDZ_MEMORY_LIMIT, MVDZ_NOT_MVDZ,
+    MVDZ_OK, MVDZ_CORRUPT, MVDZ_INTERNAL, MVDZ_IO, MVDZ_MEMORY_LIMIT, MVDZ_NOT_MVDZ,
     MVDZ_STOPPED, MVDZ_UNSUPPORTED_VERSION
 } mvdz_error_kind;
 ```
@@ -43,8 +43,9 @@ typedef enum mvdz_error_kind {
 
 #include <stdio.h>
 
-static size_t read_file(void *context, uint8_t *buffer, size_t len) {
-    return fread(buffer, 1, len, context);
+static ptrdiff_t read_file(void *context, uint8_t *buffer, size_t len) {
+    size_t count = fread(buffer, 1, len, context);
+    return ferror(context) ? -1 : (ptrdiff_t)count;
 }
 
 static bool write_segment(void *context, const uint8_t *segment, size_t segment_len) {
@@ -76,15 +77,16 @@ Build it with the library: `cc -std=c99 -Imvdz_c hello.c mvdz_c/mvdz.c -o hello`
 In memory: a `read` that copies from a buffer, a `write` that appends to one.
 `tests/test.c` has both (`read_bytes_from`, `collect_segment`).
 
-- `write` receives a segment after its CRC-32 is checked. The demo size check comes
-  after the last segment, so an error can follow segments already written: discard them.
+- `write` receives a segment after its CRC-32 is checked. The demo size and CRC-32
+  checks come after the last segment, so an error can follow segments already written:
+  discard them.
 - Errors: `MVDZ_NOT_MVDZ`, `MVDZ_UNSUPPORTED_VERSION`, `MVDZ_CORRUPT` (`message` is the
   rule of FORMAT.md that was broken; a read that ends early is "incomplete file"),
-  `MVDZ_MEMORY_LIMIT` (`malloc` failed), `MVDZ_STOPPED` (`write` returned false).
+  `MVDZ_IO` (`read` returned a negative count or more than asked), `MVDZ_MEMORY_LIMIT`
+  (`malloc` failed), `MVDZ_STOPPED` (`write` returned false).
 - The trailer's duration and SHA-256 are not checked (FORMAT.md 2).
 - `mvdz_encode` accepts any bytes and writes the header, each segment, then the trailer.
   Every segment is decoded and compared before it is written (`MVDZ_INTERNAL` if not).
-  `read` cannot report an error: on a read error end the input, then discard the file.
   One thread; the Rust and Go encoders also code segments in parallel.
 - No global state: calls from several threads are independent.
 - Memory, all from `malloc`: the segment buffers (two to decode, four to encode), the

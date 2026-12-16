@@ -15,7 +15,8 @@ FORMATTED = $(LIBRARY) tests/*.c fuzz/*.c bench/*.c
 mvdz.o: $(LIBRARY)
 	$(CC) $(WARNINGS) $(CFLAGS) -c mvdz.c -o $@
 
-TEST = build/test$(if $(SANITIZE),_sanitize)
+# one test binary per compiler and flags
+TEST = build/test-$(firstword $(shell echo '$(CC) $(CFLAGS) $(SANITIZERS)' | cksum))
 $(TEST): $(LIBRARY) tests/test.c
 	mkdir -p build
 	$(CC) $(WARNINGS) $(CFLAGS) $(SANITIZERS) tests/test.c -o $@
@@ -45,10 +46,12 @@ test-demos: mvdz_bench
 
 # clang only (libFuzzer); the corpora are seeded from the vectors and the demos they hold.
 .PHONY: fuzz
-fuzz: $(TEST)
+fuzz: mvdz_bench
 	mkdir -p build/corpus build/demo_corpus
 	cp ../vectors/*.mvdz build/corpus
-	./$(TEST) ../vectors build/demo_corpus
+	for vector in ../vectors/*.normal*.mvdz; do \
+		./mvdz_bench decompress $$vector build/demo_corpus/$$(basename $$vector .mvdz).mvd || exit 1; \
+	done
 	for target in decode encode; do \
 		clang -std=c99 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
 			fuzz/$$target.c mvdz.c -o build/fuzz_$$target || exit 1; \
