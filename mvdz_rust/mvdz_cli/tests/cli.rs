@@ -200,3 +200,40 @@ fn output_equal_to_input_is_refused() -> anyhow::Result<()> {
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// `claims` has a wrong duration and SHA-256: decompress accepts it, verify does not.
+#[test]
+fn verify_checks_the_claims() -> anyhow::Result<()> {
+    let dir = temp_dir("verify")?;
+    let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors");
+    let (good, claims, corrupt) = (
+        vectors.join("duel.normal.mvdz"),
+        vectors.join("claims.mvdz"),
+        vectors.join("hostile-crc.mvdz"),
+    );
+    let output = dir.join("claims.mvd");
+    assert!(
+        run(&[Path::new("decompress"), &claims, &output])?
+            .status
+            .success()
+    );
+    let outcome = run(&[Path::new("verify"), &good])?;
+    assert!(outcome.status.success(), "{outcome:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&outcome.stdout),
+        format!("{}: ok\n", good.display())
+    );
+    let outcome = run(&[Path::new("verify"), &claims, &corrupt, &good])?;
+    assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+    let stderr = String::from_utf8_lossy(&outcome.stderr);
+    assert_eq!(
+        stderr,
+        format!(
+            "error: {}: corrupt: trailer duration\nerror: {}: corrupt: demo size or checksum\n",
+            claims.display(),
+            corrupt.display()
+        )
+    );
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -30,6 +30,7 @@ typedef struct encoder {
     uint8_t *decoded;
     walker *state;
     range_coder coder;
+    crc32_tables crc32;
 } encoder;
 
 static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz_write write,
@@ -45,6 +46,7 @@ mvdz_error mvdz_encode(mvdz_read read, void *read_context, mvdz_write write, voi
     segment_reader reader = {read, read_context, NULL, 0, 0, false};
     reader.unread = allocate(MAX_RAW_LEN);
     encoder buffers;
+    new_crc32_tables(&buffers.crc32);
     buffers.walked = allocate(MAX_RAW_LEN);
     buffers.block = allocate(LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + MAX_RAW_LEN);
     buffers.decoded = allocate(MAX_RAW_LEN);
@@ -98,7 +100,7 @@ static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz
         }
         size += next.raw_len;
         duration_ms += next.duration_ms;
-        demo_crc32 = crc32_update(demo_crc32, next.raw, next.raw_len);
+        demo_crc32 = crc32_update(&buffers->crc32, demo_crc32, next.raw, next.raw_len);
         sha256_update(&demo_sha256, next.raw, next.raw_len);
         segment_reader_advance(reader, next.raw_len);
     }
@@ -183,7 +185,7 @@ static mvdz_error encode_segment(encoder *buffers, segment next) {
     put_le_uint32(buffers->block, coded_len);
     put_le_uint32(fields, (uint32_t)len);
     put_le_uint32(fields + 4, next.duration_ms);
-    put_le_uint32(fields + 8, crc32_update(0, next.raw, len));
+    put_le_uint32(fields + 8, crc32_update(&buffers->crc32, 0, next.raw, len));
     if (is_coded) {
         coded[0] = next.mode;
     } else {

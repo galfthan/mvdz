@@ -47,6 +47,48 @@ fn trailer_describes_the_demo() -> anyhow::Result<()> {
 }
 
 #[test]
+fn verify_checks_the_claims() -> anyhow::Result<()> {
+    let file = crate::encode(&several_segments(&synthetic(&[], false)), 2)?;
+    crate::verify(&file[..], 2)?;
+    let file_parts = parts(&file)?;
+    let trailer = file_parts.trailer;
+    let mut other_sha256 = *trailer.sha256();
+    other_sha256[0] ^= 1;
+    let duration_ms = trailer.duration().as_millis() as u64;
+    let cases = [
+        (
+            Trailer::new(
+                trailer.size(),
+                duration_ms + 1,
+                trailer.crc32(),
+                *trailer.sha256(),
+            ),
+            "trailer duration",
+        ),
+        (with_sha256(&trailer, other_sha256), "trailer SHA-256"),
+        (
+            with_crc32(&trailer, trailer.crc32() ^ 1),
+            "demo size or checksum",
+        ),
+    ];
+    for (edited_trailer, message) in cases {
+        let mut edited = file_parts.clone();
+        edited.trailer = edited_trailer;
+        assert_eq!(
+            crate::verify(&edited.build()[..], 2),
+            Err(Error::Corrupt(message))
+        );
+    }
+    let mut edited = file_parts;
+    edited.segments[0][4] ^= 1;
+    assert_eq!(
+        crate::verify(&edited.build()[..], 1),
+        Err(Error::Corrupt("trailer duration"))
+    );
+    Ok(())
+}
+
+#[test]
 fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     let demo = several_segments(&synthetic(&[], false));
     let file = crate::encode(&demo, 1)?;

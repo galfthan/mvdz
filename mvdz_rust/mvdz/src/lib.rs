@@ -27,7 +27,7 @@ mod walker;
 #[cfg(test)]
 mod tests;
 
-pub use decode::Decoder;
+pub use decode::{Decoder, verify};
 pub use encode::Encoder;
 
 #[cfg(test)]

@@ -7,8 +7,24 @@ use crate::format::{
 };
 use crate::parallel::{parallel_map, thread_count};
 use crate::segment;
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, Read};
+
+/// Decodes without output and checks the trailer's claims too (FORMAT.md 8).
+///
+/// Beyond what [`Decoder`] checks: the duration against the sum of the segment durations
+/// and the SHA-256 against the demo. `max_threads` 0 is all logical cores.
+///
+/// # Errors
+///
+/// As [`Decoder`], and [`Error::Corrupt`] when a claim is wrong.
+pub fn verify(input: impl Read, max_threads: u8) -> Result<()> {
+    let mut decoder = Decoder::new(input)?.max_threads(max_threads);
+    decoder.demo_sha256 = Some(Sha256::new());
+    while decoder.next_segment()?.is_some() {}
+    Ok(())
+}
 
 /// A file in memory to a demo in memory, of at most 64 MiB. `max_threads` 0 is all
 /// logical cores.
@@ -42,6 +58,9 @@ pub struct Decoder<R: Read> {
     failure: Option<Error>,
     threads: usize,
     demo_crc32: crc32fast::Hasher,
+    duration_ms_total: u128,
+    /// Only to verify.
+    demo_sha256: Option<Sha256>,
 }
 
 impl<R: Read> Decoder<R> {
@@ -66,6 +85,8 @@ impl<R: Read> Decoder<R> {
             failure: None,
             threads: thread_count(0),
             demo_crc32: crc32fast::Hasher::new(),
+            duration_ms_total: 0,
+            demo_sha256: None,
         })
     }
 
@@ -122,6 +143,9 @@ impl<R: Read> Decoder<R> {
                     // 2^64 bytes would take 2^46 segments
                     self.raw_total += raw.len() as u64;
                     self.demo_crc32.update(&raw);
+                    if let Some(sha256) = &mut self.demo_sha256 {
+                        sha256.update(&raw);
+                    }
                     self.ready.push_back(raw);
                 }
                 Err(error) => {
@@ -149,6 +173,14 @@ impl<R: Read> Decoder<R> {
                 if read_up_to(&mut self.input, &mut [0])? != 0 {
                     return corrupt("trailing bytes");
                 }
+                if let Some(sha256) = self.demo_sha256.take() {
+                    if trailer.duration().as_millis() != self.duration_ms_total {
+                        return corrupt("trailer duration");
+                    }
+                    if sha256.finalize()[..] != trailer.sha256()[..] {
+                        return corrupt("trailer SHA-256");
+                    }
+                }
                 self.is_done = true;
             }
             return Ok(None);
@@ -156,6 +188,10 @@ impl<R: Read> Decoder<R> {
         check_coded_len(u64::from(len))?;
         self.fill(LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + len as usize)?;
         self.partial_block.drain(..LEN_FIELD_SIZE);
+        let duration_ms =
+            crate::fields::read_u32(&mut self.partial_block.get(4..).unwrap_or_default())
+                .ok_or(Error::Corrupt("segment header"))?;
+        self.duration_ms_total += u128::from(duration_ms);
         Ok(Some(std::mem::take(&mut self.partial_block)))
     }
 

@@ -19,12 +19,15 @@ impl<R: Read> Decoder<R> {
     pub fn max_threads(self, max_threads: u8) -> Self     // 0, the default: one per core
 }
 
+// decodes without output; also checks the trailer's duration and SHA-256
+pub fn verify(input: impl Read, max_threads: u8) -> Result<()>
+
 impl Trailer {
     pub fn read(input: impl Read + Seek) -> Result<Self>
     pub fn size(&self) -> u64
     pub fn duration(&self) -> Duration
     pub fn crc32(&self) -> u32                            // checked by decoding
-    pub fn sha256(&self) -> &[u8; 32]                     // a claim: not checked by decoding
+    pub fn sha256(&self) -> &[u8; 32]                     // a claim: checked by verify only
 }
 
 pub enum Error {
@@ -71,7 +74,11 @@ header (8 bytes).
 mvdz compress   [-j threads] [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
 mvdz decompress [-j threads] [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
 mvdz info       file.mvdz...                 trailer as JSON
+mvdz verify     [-j threads] file.mvdz...    decompress checks, plus duration and SHA-256
 ```
+
+`verify` prints `file: ok` per good file and exits 1 if any file fails. `decompress`
+does not check the trailer's duration and SHA-256: they are claims (FORMAT.md 8).
 
 `mvdz` without arguments prints the full usage. Build it with `cargo build --release`
 (`target/release/mvdz`) or `cargo install --path mvdz_cli`.

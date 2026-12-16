@@ -19,6 +19,7 @@ fn run() -> Result<(), ExitCode> {
         "compress" | "c" => run_jobs(&args, true),
         "decompress" | "d" => run_jobs(&args, false),
         "info" => info(&args),
+        "verify" => verify(&args),
         _ => Err(usage()),
     }
 }
@@ -33,6 +34,8 @@ fn usage() -> ExitCode {
                   [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
                   game.mvdz -> game.mvd beside it
   mvdz info       file.mvdz...                     trailer as JSON
+  mvdz verify     [-j threads] file.mvdz...        decompress checks, plus the
+                                                   trailer's duration and SHA-256
 '-' as a file name is standard input or output. compress and decompress name
 each output after its input, keep the inputs (--rm deletes each one after its
 output is written), refuse to overwrite an existing file (-f overwrites), and
@@ -288,6 +291,29 @@ fn info(args: &Args) -> Result<(), ExitCode> {
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
             result => result.map_err(|error| fail(error.to_string()))?,
         }
+    }
+    Ok(())
+}
+
+fn verify(args: &Args) -> Result<(), ExitCode> {
+    if args.files.is_empty() || args.output.is_some() {
+        return Err(usage());
+    }
+    let mut has_failed = false;
+    for path in &args.files {
+        let result = open_input(path).and_then(|input| {
+            mvdz::verify(input, args.max_threads).map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(()) => println!("{path}: ok"),
+            Err(error) => {
+                eprintln!("error: {path}: {error}");
+                has_failed = true;
+            }
+        }
+    }
+    if has_failed {
+        return Err(ExitCode::FAILURE);
     }
     Ok(())
 }

@@ -76,9 +76,11 @@ int main(int argument_count, char **arguments) {
 
 /* FORMAT.md 1 */
 static void test_crc32_check_value(void) {
+    crc32_tables tables;
+    new_crc32_tables(&tables);
     const uint8_t digits[] = "123456789";
-    uint32_t whole = crc32_update(0, digits, 9);
-    uint32_t in_parts = crc32_update(crc32_update(0, digits, 4), digits + 4, 5);
+    uint32_t whole = crc32_update(&tables, 0, digits, 9);
+    uint32_t in_parts = crc32_update(&tables, crc32_update(&tables, 0, digits, 4), digits + 4, 5);
     expect(whole == 0xCBF43926, "crc32: got %#x", (unsigned)whole);
     expect(in_parts == whole, "crc32 in parts: got %#x", (unsigned)in_parts);
 }

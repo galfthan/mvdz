@@ -10,6 +10,7 @@ typedef struct decoder {
     uint8_t *raw;
     walker *state;
     range_coder coder;
+    crc32_tables crc32;
 } decoder;
 
 static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_write write,
@@ -29,6 +30,7 @@ mvdz_error mvdz_decode(mvdz_read read, void *read_context, mvdz_write write, voi
         return error;
     }
     decoder buffers;
+    new_crc32_tables(&buffers.crc32);
     buffers.block = allocate(SEGMENT_FIELDS_SIZE + MAX_RAW_LEN);
     buffers.raw = allocate(MAX_RAW_LEN);
     buffers.state = allocate(sizeof *buffers.state);
@@ -80,7 +82,7 @@ static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_wri
         if (error.kind != MVDZ_OK) {
             return error;
         }
-        if (crc32_update(0, buffers->raw, raw_len) != segment_crc32) {
+        if (crc32_update(&buffers->crc32, 0, buffers->raw, raw_len) != segment_crc32) {
             return corrupt("segment checksum");
         }
         if (!write(write_context, buffers->raw, raw_len)) {
@@ -88,7 +90,7 @@ static mvdz_error decode_segments(decoder *buffers, file_reader reader, mvdz_wri
             return stopped;
         }
         raw_total += raw_len;
-        demo_crc32 = crc32_update(demo_crc32, buffers->raw, raw_len);
+        demo_crc32 = crc32_update(&buffers->crc32, demo_crc32, buffers->raw, raw_len);
     }
 }
 

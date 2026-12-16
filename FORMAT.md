@@ -552,8 +552,9 @@ it reports failure.
   only for differences, products and division where specified. Handle
   -2^31 without signed negation. A time sum within a segment fits i32
   since a frame is at least six bytes.
-* CRC-32s detect damage. They do not authenticate the file. Compute a
-  trusted digest over the reconstructed demo if needed. The decoded
+* CRC-32s detect damage. They do not authenticate the file. The trailer
+  duration and SHA-256 are claims a reader may verify; an archive must
+  not trust the SHA-256 of a file it has not verified. The decoded
   bytes can still contain untrusted game commands and control bytes.
 * Match the manifest size and SHA-256 for each valid vector. Refuse all
   vectors marked as errors, regardless of the diagnostic text. Files

@@ -89,8 +89,9 @@ In memory: a `read` that copies from a buffer, a `write` that appends to one.
   Every segment is decoded and compared before it is written (`MVDZ_INTERNAL` if not).
   One thread; the Rust and Go encoders also code segments in parallel.
 - No global state: calls from several threads are independent.
-- Memory, all from `malloc`: the segment buffers (two to decode, four to encode), the
-  walk state and the models of one segment. The segment size bounds it on any input; the
+- Memory from `malloc`: the segment buffers (two to decode, four to encode), the walk
+  state and the models of one segment; on the stack, 8 KiB of CRC-32 tables built per
+  call. The segment size bounds it on any input; the
   sample demos decode in under 4 MiB of RSS and encode in about 4 MiB.
 
 ## Build and test

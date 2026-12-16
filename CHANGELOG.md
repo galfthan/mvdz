@@ -24,6 +24,8 @@ version's files are refused by them. FORMAT.md is rewritten (560 lines, from
 * No memory setting: Rust `max_memory` and `-M`, Go `MaxMemory` are gone.
   Each thread holds one segment in flight. Rust `DemoTooLarge` and Go
   `ErrDemoTooLarge` are gone. The CLI refuses an output that is its input.
+* `mvdz verify` (Rust CLI) and `mvdz::verify`: decode without output and also
+  check the trailer's duration and SHA-256, which decoding leaves unchecked.
 * C: an encoder, `mvdz_encode`, next to `mvdz_decode`: one thread, the same
   files as Rust and Go. `mvdz_decode` has no `max_memory` parameter; memory
   is bounded by the format. The read callback returns a `ptrdiff_t`: short
