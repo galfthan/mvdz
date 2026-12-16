@@ -1,19 +1,19 @@
 # MVDZ file format
 
-An MVDZ file holds one demo, any byte string below 2^61 bytes,
-losslessly. Each segment stands alone: stored as is, or coded as one
-range stream whose models start empty and learn from the symbols read.
-Sections 1, 2 and 4 to 8 specify decoding, section 3 the exact file an
-encoder writes. Test vectors are in `vectors/`.
+An MVDZ file holds one demo losslessly. Each segment stands alone: stored
+as is, or coded as one range stream whose models start empty and learn
+from the symbols read. Sections 1, 2 and 4 to 8 specify decoding, section
+3 the exact file an encoder writes. Test vectors are in `vectors/`.
 
 ## 1. Conventions
 
 * `u8`, `u16`, `u32`, `u64` are unsigned integers of that many bits.
   `i16` and `i32` are signed, two's complement. All multibyte fields
   are little-endian except the range coder's first and last word, which
-  are most significant byte first.
+  are most significant byte first. Text literals are ASCII.
 * Offsets and indices start at zero. In layouts `|` concatenates and `*`
-  repeats zero or more times. Ranges `a..b` exclude b.
+  repeats zero or more times. Ranges `a..b` exclude b and run upward.
+  Statements run in order; an assignment evaluates its right side first.
 * `low(n, x)` is the low n bits of x, unsigned. `signed(n, x)` takes the
   same bits as signed. A difference of n-bit values is taken modulo 2^n,
   then read with `signed` where specified. Evaluate expressions without
@@ -21,18 +21,18 @@ encoder writes. Test vectors are in `vectors/`.
 * `bit(x, i)` is bit i, either 0 or 1, bit 0 least significant.
   `popcount` counts set bits. `bit_length(x)` is the bit length of the
   magnitude of x, 0 for zero and 32 for -2147483648.
-* Division truncates toward zero. A right shift of an unsigned value
-  shifts in zeros. In expressions, multiplication and division bind
-  before addition and subtraction, then shifts, then bitwise AND, then
-  OR. Booleans in arithmetic are 1 for true, 0 for false.
+* Integer division truncates toward zero. A right shift of an unsigned
+  value shifts in zeros. In expressions, multiplication and division
+  bind before addition and subtraction, then shifts, then bitwise AND,
+  then OR. Booleans in arithmetic are 1 for true, 0 for false.
 * A size is fixed or the size of the demo, a length is measured in bytes,
   a count in items. A position moves, an offset is from a start.
 * CRC-32 is the reflected CRC of gzip, polynomial 0xEDB88320, initial
   and final XOR 0xFFFFFFFF. CRC-32("123456789") = 0xCBF43926.
-  SHA-256 is FIPS 180-4; its input limit sets the demo limit, which
-  encoders need not check.
-* The demo is the original bytes, the file the compressed bytes. `raw`
-  is one segment of the demo, `coded` its form in the file.
+  SHA-256 is FIPS 180-4.
+* The demo is the original bytes, any byte string shorter than 2^61
+  bytes (the SHA-256 input limit); the file is the compressed bytes.
+  `raw` is one segment of the demo, `coded` its form in the file.
 * A frame is a time byte, a type byte and a body whose length follows
   from the type (3.1). Most bodies hold a payload, a sequence of
   commands. A hidden payload has kind 7 (5.2).
@@ -57,10 +57,10 @@ nonzero, the 56-byte trailer otherwise. Both lengths of a segment obey
 with no segments decodes to the empty string.
 
 * `len == raw_len` means stored. Copy all `len` bytes.
-* `len < raw_len` means `coded := mode u8 | range[len-1]`. Mode 0, 1
-  and 2 give a coord size of 2, 4 and 4 and an entity angle size of 1,
-  1 and 2. Any other mode is an error. Read one range stream
-  (section 4), walk until exactly `raw_len` demo bytes have been
+* `len < raw_len` means `coded := mode u8 | range[len-1]`. Modes 0, 1
+  and 2 set `coord_size` to 2, 4 and 4 and `angle_size`, for entity
+  angles only, to 1, 1 and 2. Any other mode is an error. Read one range
+  stream (section 4), walk until exactly `raw_len` demo bytes have been
   written (sections 5 to 7), then check the range end.
 * Check each segment's CRC-32 over its raw bytes before releasing them.
   Concatenate the raw bytes in file order. Check that their total length
@@ -68,10 +68,12 @@ with no segments decodes to the empty string.
   `crc32`, and that EOF follows the trailer immediately. No successful
   end of demo before these checks.
 
-The encoder writes demo time in milliseconds per segment, their sum in
-the trailer, and the 32 digest bytes of SHA-256 of the entire demo.
-Duration and SHA-256 are claims and need not be checked. Reading the
-last 56 bytes alone cannot verify a file.
+The encoder writes demo time in milliseconds per segment, the low 64
+bits of their sum in the trailer, and the 32 digest bytes of SHA-256 of
+the entire demo. Duration and SHA-256 are claims and need not be
+checked. To verify them, compare the duration with the segment sum
+modulo 2^64 and the digest with SHA-256 of the decoded demo. Reading
+the last 56 bytes alone cannot verify a file.
 
 ## 3. Encoder
 
@@ -83,19 +85,20 @@ if fewer. This window is independent of read sizes.
 
 By its type modulo 8 a frame's total length is 10 for 2, 10 plus the
 u32 at offset 6 for 3, and 6 plus the u32 at offset 2 for 1, 4, 5 and
-6. Types 0 and 7 start no frame. A missing byte or a length past the window means no frame. Compare the
-u32 with the remaining space before adding. No other check here.
+6. Types 0 and 7 start no frame. A missing byte or a length past the
+window means no frame. Compare the u32 with the remaining space before
+adding. No other check here.
 
 Only frames of type 1 or 6 (low three bits) with byte 11 at offset 6
-can announce a mode. Read a sequence of u32 words starting at offset 7
-within the frame, with a candidate mode starting at 0. If a word is 28,
-the frame announces the candidate. Otherwise read a u32 of flags and
-repeat, updating the candidate from the pair as follows.
+can announce a mode. Read a u32 tag at offset 7 within the frame, with
+a candidate mode starting at 0. A tag of 28 announces the candidate.
+Otherwise read a u32 of flags, update the candidate from the pair as
+follows, and read the next tag.
 
 * The four bytes `FTEX` and flag bit 15 set give candidate 2.
 * The four bytes `MVD1` and flag bit 0 set raise it to at least 1.
 * All other pairs leave the candidate alone. Running past the frame end
-  before reaching 28 means no announcement.
+  before a tag of 28 means no announcement.
 
 So a bare 28 announces 0, and the highest matching mode wins. Only the
 encoder's current mode persists between segments, also across a segment
@@ -113,7 +116,7 @@ stored because coding did not shrink it.
    frames cannot fail. If the mode byte and range bytes together are at
    least `raw_len`, write the segment stored, keeping its duration.
    Otherwise write the mode and range bytes.
-3. If no frame was taken, store the bytes up to the smallest offset
+3. If no frame was taken, store the bytes before the smallest offset
    above 0 at which eight consecutive whole frames start, all within the
    window, or the whole window if there is none. The search uses only
    the length rules of 3.1. Its duration is zero, the mode is unchanged,
@@ -122,29 +125,29 @@ stored because coding did not shrink it.
 4. Advance by the raw length and refill the window. Repeat from step 1.
 
 Decode every segment and compare it with its source bytes before
-writing it. A disagreement is the encoder's only error besides I/O. A
-reader checks none of the cuts, the mode choice or whether storing was
+writing it. A failed walk or comparison, I/O or allocation stops the
+encoder with an error; none starts the recovery of step 3. A reader
+checks none of the cuts, the mode choice or whether storing was
 necessary.
 
 ### 3.3 Encoder rules
 
 The encoder walks as the decoder does, with these differences.
 
-* Interval (4.1): at the end append `value`, most significant byte
-  first. Past `raw_len - 1` range bytes only their count matters.
+* Interval (4.1): at the end append `value` as four bytes, most
+  significant first.
 * Rows (4.2): a byte present in a row is coded as its hit.
 * Residual (4.3): encode the bucket, then the bits of the unsigned
   magnitude (also for -2^31) below its leading one, low chunk first.
 * `byte` and `word` (5.1) take the next source bytes, `delta` encodes
   `low(8, source - p)`. The payload length u32 (5.2) has no symbol.
-* Commands (5.3): at the payload end emit 0. In a hidden payload emit 1
-  if the next 29 bytes form a usercmd record (7.4), else 255. In any
-  other payload, emit the next byte if it is a command of 5.4 whose
-  entire layout fits within this payload and passes its tests, else
-  emit 255 and the untouched remainder of the payload, including the
-  candidate command. The only test is an effect of at most 13 for 23.
-  A failed test consumes no bytes and changes no state. No end symbol
-  follows the suffix.
+* Commands (5.3) look only at the unread bytes of this payload and
+  consume nothing. With none left emit 0. In a hidden payload emit 1
+  if the next 29 bytes form a usercmd record (7.4). In another payload
+  emit the next byte if 5.4 lists it and its entire layout fits,
+  including the zero head ending 47 and 48 and, for 23, an effect of at
+  most 13. Otherwise emit 255 and the rest of the payload, the
+  candidate byte included, even 0 or 255. No end symbol follows.
 * `predicted` (6) takes v from the source bytes, through `inverse` for
   UserAngle (7.4), and encodes `signed(w, v - prediction)`. For example
   with w = 16, prediction 65535 and v = 1, the residual is 2.
@@ -186,8 +189,8 @@ while width < 2^24:
 After a valid decode step `value < width`, so the shift loses no bits.
 The prefix increment propagates through trailing 255 bytes, turning them
 to zero. It never carries past the beginning. Keep the segment buffered
-until finished. Use a wide sum or an unsigned carry test. Only the encoder
-addition needs a carry. Every missing byte is an error.
+until finished. Use a wide sum or an unsigned carry test. Every missing
+byte is an error.
 
 `bits(k)` uses `2^k` outcomes 0 through `2^k - 1` in order, frequency 1
 each. Here k is at most 16. Zero bits give 0 and change nothing.
@@ -224,7 +227,7 @@ Frame. 2560: UserByte. 4096: Time, Command. 65536: Plain.
 ### 4.3 Signed residuals
 
 ```
-bucket(r) = 0 if r == 0 else 2 * bit_length(r) - 1 + (r < 0)
+bucket(r) = 2 * bit_length(r) - (r > 0)
 
 residual(field, context):
     symbol = symbol(field, context)
@@ -238,12 +241,10 @@ residual(field, context):
     return magnitude if symbol is odd else -magnitude
 ```
 
-A residual outside the signed range of its field is an error.
-
 ## 5. Walk
 
-At each segment start zero all state, including every array element,
-history and time. Only the coord size and entity angle size come from
+At each segment start zero all walk state, including every array
+element, history and time. Only `coord_size` and `angle_size` come from
 `mode`. The decoder writes into a buffer of exactly `raw_len` bytes.
 Writing or reserving past its end is an error.
 
@@ -258,8 +259,7 @@ Writing or reserving past its end is an error.
   suffix and every small field assigned to `plain`.
 
 ```
-context = low(16, history)
-plain_byte = byte(Plain, context)      // fallback row indexed by low(8, history)
+plain_byte = byte(Plain, history)      // fallback row indexed by low(8, history)
 history = low(16, (history << 8) | plain_byte)
 ```
 
@@ -361,7 +361,7 @@ axis(track, F, i, size, is_sent, change):
         return
     context = (16*i + min(bit_length(track.velocity), 15)) * 24
               + min(bucket(track.residual), 23)
-    prediction = low(32, track.last + change)
+    prediction = track.last + change
     v, r = predicted(F, context, size, prediction)
     w = 16 if F == UserAngle else 8 * size
     track.velocity = signed(w, v - track.last)
@@ -484,8 +484,9 @@ hex (length 23 and type 1). The three u32 words at offsets 9, 13 and 17
 each equal `grid(g)` for some g in `0..65536`. This check is exact,
 including for zero. Negative zero and NaNs fail.
 
-`grid(g)` is the IEEE binary32 bit pattern of `signed(16, g) * 45 / 8192`.
-All values are exact. Here are integer definitions in both directions.
+`grid(g)` is the IEEE binary32 bit pattern of the exact rational
+`signed(16, g) * 45 / 8192`, positive zero for g = 0: `grid(1)` is
+`0x3BB40000`. The integer definitions below give the same mapping.
 
 ```
 grid(g):
@@ -524,17 +525,16 @@ usercmd():
 
 ## 8. Limits and errors
 
-A reader refuses any violation, with the categories of section 2: not
-MVDZ, unsupported version, or corrupt. Keep I/O and memory errors
-distinct. A streaming reader may have returned a verified prefix when
-it reports failure.
+A decoder refuses any violation of sections 2 and 4 to 7, with the
+categories of section 2: not MVDZ, unsupported version, or corrupt. Keep
+I/O and memory errors distinct. A streaming reader may have returned a
+verified prefix when it reports failure.
 
-* Use checked output spans. Never allocate from the trailer size. The
-  sum of raw lengths needs no overflow check: 2^64 bytes take 2^46
-  segments. A reader needs at most one coded and one raw buffer per
-  active segment besides bounded models and walk state. The models are
-  the 87,720 context rows of 4.2 and 283 fallback rows. The file
-  imposes no segment count allocation.
+* Use checked output spans. Never allocate from the trailer size. A
+  reader needs at most one coded and one raw buffer per active segment
+  besides bounded models and walk state. The models are the 87,720
+  context rows of 4.2 and 283 fallback rows. The file imposes no segment
+  count allocation.
 * Every completed frame, ordinary command, hidden record or entity
   iteration advances the output. The only other command symbols end
   the payload. There are at most `raw_len` byte symbols per valid segment.

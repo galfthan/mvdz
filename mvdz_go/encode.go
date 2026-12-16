@@ -19,7 +19,7 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 		return err
 	}
 	segments := segmentReader{input: input}
-	// a demo of 2^57 bytes is out of reach: the totals cannot overflow
+	// size: a demo is shorter than 2^61 bytes; durationMs wraps, FORMAT.md 2
 	var size, durationMs uint64
 	demoCRC32 := crc32.NewIEEE()
 	demoSHA256 := sha256.New()

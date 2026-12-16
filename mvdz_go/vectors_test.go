@@ -130,18 +130,13 @@ func TestReadTrailer(test *testing.T) {
 	}
 }
 
-// The trailer's milliseconds as a Duration; more than a Duration holds is the largest.
+// The trailer's milliseconds as the file holds them, also above what a time.Duration holds.
 func TestTrailerDuration(test *testing.T) {
-	cases := map[uint64]time.Duration{
-		0:              0,
-		1500:           1500 * time.Millisecond,
-		math.MaxUint64: math.MaxInt64,
-	}
-	for durationMs, expected := range cases {
+	for _, durationMs := range []uint64{0, 1500, math.MaxUint64} {
 		block := appendTrailer(nil, 0, durationMs, 0, make([]byte, sha256.Size))
 		trailer, err := parseTrailer(block)
-		if err != nil || trailer.Duration != expected {
-			test.Errorf("%d ms: got %v and %v, want %v", durationMs, trailer.Duration, err, expected)
+		if err != nil || trailer.DurationMs != durationMs {
+			test.Errorf("%d ms: got %d and %v", durationMs, trailer.DurationMs, err)
 		}
 	}
 }

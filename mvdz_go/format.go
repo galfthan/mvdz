@@ -6,16 +6,14 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"io"
-	"math"
-	"time"
 )
 
 // Trailer describes the demo, FORMAT.md 2.
 type Trailer struct {
-	Size     uint64
-	Duration time.Duration // whole milliseconds; the largest Duration for a longer one
-	CRC32    uint32
-	SHA256   [sha256.Size]byte // a claim of the encoder: not checked by decoding
+	Size       uint64
+	DurationMs uint64 // the low 64 bits of the sum of the segment durations
+	CRC32      uint32
+	SHA256     [sha256.Size]byte // a claim of the encoder: not checked by decoding
 }
 
 const (
@@ -75,13 +73,9 @@ func parseTrailer(block []byte) (Trailer, error) {
 		return Trailer{}, corrupt("trailer")
 	}
 	trailer := Trailer{
-		Size:     binary.LittleEndian.Uint64(block[4:]),
-		Duration: math.MaxInt64,
-		CRC32:    binary.LittleEndian.Uint32(block[20:]),
-	}
-	const maxDurationMs = uint64(math.MaxInt64 / time.Millisecond)
-	if durationMs := binary.LittleEndian.Uint64(block[12:]); durationMs <= maxDurationMs {
-		trailer.Duration = time.Duration(durationMs) * time.Millisecond
+		Size:       binary.LittleEndian.Uint64(block[4:]),
+		DurationMs: binary.LittleEndian.Uint64(block[12:]),
+		CRC32:      binary.LittleEndian.Uint32(block[20:]),
 	}
 	copy(trailer.SHA256[:], block[24:])
 	return trailer, nil

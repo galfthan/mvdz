@@ -13,7 +13,7 @@ empty.normal.mvdz	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8
 usercmd.normal.mvdz	85598f84014a7db074614dc585a421db11e52ea0e2ff21aba59f80ee9f447cd3	29377	synthetic demo with usercmd hidden blocks (4 players, angles on and off the grid, other type-1 lengths)
 usercmd.normal.segments.mvdz	b63058bd186b2d3732942c390e17c32b1c68731c08f8ff13fc22beb7a83a495b	1057572	the same, repeated to several segments
 commands.normal.mvdz	aa06f3fca58ac614172aaca8ef682f12760f51d3971606d9ebafb2d561441c2c	8325	synthetic demo with every frame type, known and opaque commands, the playerinfo, packet-entity, sound and temp-entity forms, then FTE entity extensions
-protocol-change.normal.mvdz	f0c99d518be0c3da1d1296030729ae51f9a9ef53e1f30038a41611bf118124bc	1171152	synthetic demo whose second segment announces a change to MVD1 float coordinates
+protocol-change.normal.mvdz	f0c99d518be0c3da1d1296030729ae51f9a9ef53e1f30038a41611bf118124bc	1171152	synthetic demo whose third segment announces a change to MVD1 float coordinates
 two-matches.normal.mvdz	13b22b4630615a5f9893899613062b93db1bab7334ac60cb46839444a4a19bb2	16760	synthetic demo of two matches: float coordinates (MVD1), then a server data without extensions, which resets the protocol state
 width-switch.normal.mvdz	f4d7f944fb660be9854b2d65821eceb44e2d4191cad3db1df57d5fe6dfca9c61	2569	synthetic demo of three matches with mode changes, 16-bit coordinates, float (MVD1), 16-bit again, then a sound before the player's next origin
 truncated-match.normal.mvdz	00fd501572f7ae55e030f93c7f548bb0630d69f1597999128ba9c6a819f06438	1058109	synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (section 3)
@@ -28,6 +28,12 @@ announce-type1.normal.mvdz	46517f5af098b681080ad21ce8ab971901bccfd6f0ad7dce35e1d
 resync-seven.normal.mvdz	4818f3aff439bccd9ff2cff1d0f8f2e049890dfc6fde59e748e5c83b1fb0e125	470	zeros, 7 frames, zeros, 20 frames: 7 whole frames do not end the stored part
 resync-window-end.normal.mvdz	d8f3ee2dfb4c15d3b846428b868bb90dfb83344bc8b0919629391cf49a61c2a9	262344	zeros, then 8 frames that end at the window end, then 20 more
 slow-row.normal.mvdz	4828a9c23d726385c33bcafd5119945ad4ae2a11e2794c4ed22c83a056f2985c	262144	one 256 KiB frame whose plain bytes fill a row of 256 symbols and then hit its last one: slow to decode
+size-tie.normal.mvdz	8f2a5237a3b11ff1f8a034414f8d6388062023158ce1a37e7d0ae7fba1557467	9	a frame of 9 bytes whose mode and range bytes are 9: stored (section 3.2)
+size-win.normal.mvdz	a00ebaf7a025cb16b7de3406f5fe33e9a6cd2ad375d1b1c3cf753cbb55ce0551	10	a frame of 10 bytes whose mode and range bytes are 9: coded (section 3.2)
+modes.normal.mvdz	afa9ed206051f9d42634bf96a4df72751b439698eb772b286bfbc8fa2741f6e0	4009	announcements: type 249 with flags 28 before MVD1 (stored), zeros with a skipped FTEX one, mode 1 frames with i32 extremes, MVD1 then FTEX, FTEX then MVD1, no 28, bare 28 (sections 3.1, 3.2)
+payloads.normal.mvdz	0d71b133af49396f634c811db280096e75c8e048061d3f2b6cec7e2bf88435ca	93	empty ordinary and hidden payloads, command bytes 0 and 255, commands 24, 27, 28, then 37, 23, 48 and 47 cut short after a command that fits (section 5.3)
+layouts.normal.mvdz	d6c6756a68de12f0175ee0c7766e1231c0347ee6ee5dca7270bb7fd05ccd601f	1149	a player twice in a frame, a clamped interval, a timed kind 2 frame, player 255 and stat 255, model bits in both entity flag bytes, sound source 600 for entity 88, sounds and beams from 32 and 33 (section 7)
+hidden.normal.mvdz	49e18d5a3385b540cd688835daa2d35521379db7c3079fdedce5f1c2bb5b2293	470	usercmd records: then a suffix, 28 bytes at a payload end, players 40 and 200, grid ends, the word 0x3BB40001 (section 7.4)
 escapes.cut.mvdz	d5b2a33c09feada00cfc69abdb0a3177f0fece11f22a4fcfbc993bb549453469	7128	escapes coded as three parts, the second stored: other cuts than the encoder's
 claims.mvdz	aa06f3fca58ac614172aaca8ef682f12760f51d3971606d9ebafb2d561441c2c	8325	commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)
 hostile-size.mvdz	error: corrupt: demo size or checksum	-	a claimed size of 2^64 - 1

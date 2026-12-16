@@ -1,8 +1,6 @@
+/// FORMAT.md 4.3
 pub(crate) fn bucket(value: i32) -> u8 {
-    if value == 0 {
-        return 0;
-    }
-    2 * value.unsigned_abs().bit_width() as u8 - 1 + u8::from(value < 0)
+    2 * value.unsigned_abs().bit_width() as u8 - u8::from(value > 0)
 }
 
 /// The `grid` in -32768..=32767 with `grid_to_f32_bits(grid)` exactly these bits; `None` for -0.0,
@@ -42,6 +40,24 @@ pub(crate) fn grid_to_f32_bits(grid: u16) -> u32 {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    /// The rule of rc formats, zero apart: the same buckets.
+    #[test]
+    fn bucket_includes_zero() {
+        let reference = |value: i32| {
+            if value == 0 {
+                return 0;
+            }
+            2 * value.unsigned_abs().bit_width() as u8 - 1 + u8::from(value < 0)
+        };
+        let mut rng = crate::tests::common::Rng(0x5eed);
+        let mut values = vec![0, 1, -1, 2, -2, i32::MAX, i32::MIN, i32::MIN + 1];
+        values.extend((0..100_000).map(|_| (rng.next() as u32).cast_signed() >> (rng.below(32))));
+        for value in values {
+            assert_eq!(bucket(value), reference(value), "bucket({value})");
+        }
+        assert_eq!(bucket(i32::MIN), 64);
+    }
 
     #[test]
     fn grid_angles_are_exact_f32_bits() {

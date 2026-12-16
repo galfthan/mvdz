@@ -31,7 +31,9 @@ version's files are refused by them. FORMAT.md is rewritten (560 lines, from
   is bounded by the format. The read callback returns a `ptrdiff_t`: short
   counts are read again, a negative count is `MVDZ_IO`.
 * Go: `Encoder.Encode` takes an `io.Reader`; `ErrNotMVD`, `ErrInputChanged` and
-  `ErrMemoryLimit` are gone, any input is encoded.
+  `ErrMemoryLimit` are gone, any input is encoded. `Trailer.DurationMs` (the
+  value the file holds) replaces `Trailer.Duration`, which saturated.
+* The trailer duration is the sum of the segment durations modulo 2^64.
 * The sample demos compress to 0.210 of raw (35,902,286 bytes from
   170,678,286).
 

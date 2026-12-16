@@ -75,7 +75,7 @@ static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz
     if (!write(write_context, header, HEADER_SIZE)) {
         return stopped;
     }
-    /* The totals cannot overflow: a demo of 2^57 bytes is out of reach. */
+    /* A demo is shorter than 2^61 bytes; the duration wraps, FORMAT.md 2. */
     uint64_t size = 0;
     uint64_t duration_ms = 0;
     uint32_t demo_crc32 = 0;

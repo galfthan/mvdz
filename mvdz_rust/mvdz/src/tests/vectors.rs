@@ -789,6 +789,268 @@ fn slow_row_decodes_in_time() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One frame of three no-ops, then of four: 9 bytes that code in 9 (stored) and 10 bytes
+/// that code in 9 (coded), section 3.2.
+fn size_demos() -> [Vec<u8>; 2] {
+    let mut tie = Demo(Vec::new());
+    tie.frame(13, 6, &[1, 1, 1]);
+    let mut win = Demo(Vec::new());
+    win.frame(13, 6, &[1, 1, 1, 1]);
+    [tie.0, win.0]
+}
+
+/// `svc_serverdata` with these extension tags and flags, then 28 unless `is_ended` is false.
+fn server_data(extensions: &[(&[u8; 4], u32)], is_ended: bool) -> Vec<u8> {
+    let mut parts = Vec::new();
+    for (tag, flags) in extensions {
+        parts.push(tag.to_vec());
+        parts.push(flags.to_le_bytes().to_vec());
+    }
+    if is_ended {
+        parts.extend([28u32.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec()]);
+        parts.extend([
+            c_string("qw"),
+            0u32.to_le_bytes().to_vec(),
+            c_string("modes"),
+        ]);
+    }
+    message(11, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
+/// Player and entity updates with coordinates of `coord_size` bytes and entity angles of
+/// `angle_size`, then in mode 1 or 2 the residuals `i32::MAX` and `i32::MIN` on player 0.
+fn moving_frames(demo: &mut Demo, coord_size: usize, angle_size: usize, count: u8) {
+    const ORIGINS: u16 = 0b111;
+    let coord = |value: i32| value.to_le_bytes()[..coord_size].to_vec();
+    for step in 0..count {
+        let position = i32::from(step) * 24;
+        let origin = [coord(position), coord(-position), coord(16)].concat();
+        let mut payload = message(42, &[&[1], &ORIGINS.to_le_bytes(), &[step % 4], &origin]);
+        // entity 9: origins and all three angles
+        let head: u16 = 9 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 12 | 1 << 15;
+        let mut entities = vec![47];
+        entities.extend_from_slice(&head.to_le_bytes());
+        entities.push(1 << 0 | 1 << 1);
+        for axis in 0..3 {
+            entities.extend(coord(position + axis));
+            entities.extend_from_slice(&(i32::from(step) * 300 + axis).to_le_bytes()[..angle_size]);
+        }
+        entities.extend_from_slice(&[0, 0]);
+        payload.extend(entities);
+        demo.frame(13, 6, &payload);
+    }
+    if coord_size == 4 {
+        for x in [i32::MAX, i32::MAX - 1] {
+            let origin = [x.to_le_bytes(), 0i32.to_le_bytes(), 0i32.to_le_bytes()].concat();
+            demo.frame(
+                13,
+                6,
+                &message(42, &[&[0], &ORIGINS.to_le_bytes(), &[0], &origin]),
+            );
+        }
+    }
+}
+
+/// Announcements: type 249 with a flags word of 28 before MVD1, stored by its noise; zeros and a
+/// skipped FTEX announcement, stored; mode 1 frames; MVD1 then FTEX; FTEX then MVD1; an
+/// announcement without its 28; a bare 28 (sections 3.1 and 3.2).
+fn modes_demo() -> Vec<u8> {
+    const MVD_FLOAT_COORDS: u32 = 1 << 0;
+    const FTE_FLOAT_COORDS: u32 = 1 << 15;
+    let mut demo = Demo(Vec::new());
+    let mut rng = Rng(0x00d1_ce5e);
+    let noise: Vec<u8> = (0..1000).map(|_| rng.next() as u8).collect();
+    let first = server_data(&[(b"XXXX", 28), (b"MVD1", MVD_FLOAT_COORDS)], true);
+    demo.frame(0, 249, &[first, noise].concat());
+    demo.0.extend_from_slice(&[0; 40]);
+    demo.frame(0, 6, &server_data(&[(b"FTEX", FTE_FLOAT_COORDS)], true));
+    demo.0.extend_from_slice(&[0; 40]);
+    moving_frames(&mut demo, 4, 1, 30);
+    let both = [(b"MVD1", MVD_FLOAT_COORDS), (b"FTEX", FTE_FLOAT_COORDS)];
+    demo.frame(0, 6, &server_data(&both, true));
+    moving_frames(&mut demo, 4, 2, 10);
+    demo.frame(0, 6, &server_data(&[both[1], both[0]], true));
+    demo.frame(0, 6, &server_data(&[(b"MVD1", MVD_FLOAT_COORDS)], false));
+    moving_frames(&mut demo, 4, 2, 10);
+    demo.frame(0, 6, &server_data(&[], true));
+    moving_frames(&mut demo, 2, 1, 10);
+    demo.0
+}
+
+/// Payload edge cases of section 5.3: empty payloads, a command byte of 0 or 255, the
+/// commands 24, 27 and 28, then bodies cut short after a command that fits.
+fn payloads_demo() -> Vec<u8> {
+    let mut demo = Demo(Vec::new());
+    demo.frame(13, 1, &[]);
+    demo.frame(13, 6, &[]);
+    demo.hidden(13, &[]);
+    demo.frame(13, 6, &[0, 5, 6]);
+    demo.frame(13, 6, &[255, 1, 2]);
+    let empty: &[&[u8]] = &[];
+    let commands = [message(24, &[&[1]]), message(27, empty), message(28, empty)];
+    demo.frame(13, 6, &[commands.concat(), message(1, empty)].concat());
+    for short in [
+        message(37, &[&[1, 2]]),
+        message(23, &[&[3], &[1, 2]]),
+        message(48, &[&[0, 0]]),
+        message(47, &[&(5u16 | 1 << 13).to_le_bytes(), &[7]]),
+    ] {
+        demo.frame(13, 6, &[message(1, empty), short].concat());
+    }
+    demo.0
+}
+
+/// Section 7: one player updated twice in a frame, then after 33150 ms; a kind 2 frame
+/// with time; player 255 and stat 255 of target 31; an entity with the model in both
+/// flag bytes and a second extension byte; entity 88 heard as sound source 600; sounds
+/// and beams from 32 and 33.
+fn layouts_demo() -> Vec<u8> {
+    const ORIGINS: u16 = 0b111;
+    let coords = |x: i16, y: i16, z: i16| [x, y, z].map(i16::to_le_bytes).concat();
+    let player = |number: u8, x: i16| {
+        message(
+            42,
+            &[
+                &[number],
+                &ORIGINS.to_le_bytes(),
+                &[0],
+                &coords(x, 2 * x, 24),
+            ],
+        )
+    };
+    let empty: &[&[u8]] = &[];
+    let mut demo = Demo(Vec::new());
+    for step in 0..6 {
+        demo.frame(13, 6, &[player(3, 40 * step), player(31, step)].concat());
+    }
+    demo.frame(13, 6, &[player(3, 260), player(3, 270)].concat());
+    demo.frame(13, 6, &player(3, 300));
+    for _ in 0..130 {
+        demo.frame(255, 1, &[]);
+    }
+    demo.frame(13, 6, &player(3, 330));
+    demo.0
+        .extend_from_slice(&[50, DEM_SET, 1, 0, 0, 0, 2, 0, 0, 0]);
+    demo.frame(13, 6, &player(3, 360));
+    demo.frame(
+        13,
+        31 << 3 | 5,
+        &[player(255, -5), message(3, &[&[255, 9]])].concat(),
+    );
+    let head_88: u16 = 88 + (1 << 9 | 1 << 10 | 1 << 11);
+    let mut entities = vec![47];
+    entities.extend_from_slice(&head_88.to_le_bytes());
+    entities.extend(coords(-700, 300, 64));
+    let head_model: u16 = 20 + (1 << 15);
+    entities.extend_from_slice(&head_model.to_le_bytes());
+    entities.extend_from_slice(&[1 << 2 | 1 << 7, 1 << 3 | 1 << 7, 1 << 1, 42]);
+    entities.extend_from_slice(&[0, 0]);
+    demo.frame(13, 6, &entities);
+    let sound = |number: u16| {
+        message(
+            6,
+            &[
+                &(number << 3 | 1).to_le_bytes(),
+                &[2],
+                &coords(-700, 300, 64),
+            ],
+        )
+    };
+    let beam = |number: u16| {
+        message(
+            23,
+            &[
+                &[5],
+                &number.to_le_bytes(),
+                &coords(1, 2, 3),
+                &coords(9, 8, 7),
+            ],
+        )
+    };
+    demo.frame(
+        13,
+        6,
+        &[
+            sound(600),
+            sound(32),
+            sound(33),
+            beam(32),
+            beam(33),
+            message(1, empty),
+        ]
+        .concat(),
+    );
+    demo.0
+}
+
+/// Hidden payloads of section 7.4: a record then a suffix; the first 28 bytes of a record
+/// at the payload end, completed by the next frame's time byte; players 40 and 200; the
+/// grid ends 32767 and -32768; the word one above `grid(1)`.
+fn hidden_demo() -> Vec<u8> {
+    let record = |player: u8, angles: [f32; 3], impulse: u8| {
+        let block = usercmd_block(player, 0, 13, angles, [320, 0, 0], [0, impulse]);
+        [
+            &(block.len() as u32).to_le_bytes()[..],
+            &1u16.to_le_bytes(),
+            &block,
+        ]
+        .concat()
+    };
+    let hidden_payload = |demo: &mut Demo, time: u8, payload: &[u8]| {
+        demo.0.extend_from_slice(&[time, 3, 0, 0, 0, 0]);
+        demo.0
+            .extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        demo.0.extend_from_slice(payload);
+    };
+    let ends = [f32::from_bits(0x4333_fe98), -180.0, 0.0];
+    let mut demo = Demo(Vec::new());
+    for tick in 0..4 {
+        hidden_payload(&mut demo, 13, &record(40 + tick, ends, 0));
+        hidden_payload(&mut demo, 0, &record(200, [0.0; 3], tick));
+    }
+    hidden_payload(
+        &mut demo,
+        13,
+        &[record(40, ends, 0), vec![1, 2, 3]].concat(),
+    );
+    let off_grid = [f32::from_bits(0x3bb4_0001), 0.0, 0.0];
+    hidden_payload(&mut demo, 13, &record(40, off_grid, 0));
+    let prefix = record(41, ends, 13);
+    hidden_payload(&mut demo, 13, &prefix[..prefix.len() - 1]);
+    hidden_payload(&mut demo, 13, &record(41, ends, 0));
+    demo.0
+}
+
+/// The size tie is stored, the one-byte win coded; the modes demo has these segments.
+#[test]
+fn section_3_vectors_cut_as_specified() -> anyhow::Result<()> {
+    let [tie, win] = size_demos();
+    let tie_file = crate::encode(&tie, 1)?;
+    assert_eq!((tie.len(), stored_len(&tie_file)?), (9, 9));
+    let win_file = crate::encode(&win, 1)?;
+    assert_eq!((win.len(), stored_len(&win_file)?), (10, 0));
+    assert_eq!(parts(&win_file)?.segments[0].len(), SEGMENT_FIELDS_SIZE + 9);
+    let demo = modes_demo();
+    let file = crate::encode(&demo, 1)?;
+    let modes: Vec<Option<u8>> = parts(&file)?
+        .segments
+        .iter()
+        .map(|segment| {
+            let raw_len = parse_segment_header(segment)?.raw_len() as usize;
+            anyhow::Ok(
+                (segment.len() < SEGMENT_FIELDS_SIZE + raw_len)
+                    .then(|| segment[SEGMENT_FIELDS_SIZE]),
+            )
+        })
+        .collect::<anyhow::Result<_>>()?;
+    assert_eq!(modes, [None, None, Some(1), Some(2), Some(0)]);
+    for demo in [demo, payloads_demo(), layouts_demo(), hidden_demo()] {
+        let file = crate::encode(&demo, 1)?;
+        assert_eq!(crate::decode(&file, 1)?, demo);
+    }
+    Ok(())
+}
+
 /// None without the sample8 demos.
 fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
     let Some(duel) = duel() else {
@@ -887,7 +1149,7 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "protocol-change.normal.mvdz",
         encode_any(&protocol_change)?,
         &protocol_change,
-        "synthetic demo whose second segment announces a change to MVD1 float coordinates",
+        "synthetic demo whose third segment announces a change to MVD1 float coordinates",
     );
     let two_matches = two_matches_demo();
     add(
@@ -985,6 +1247,43 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         &slow,
         "one 256 KiB frame whose plain bytes fill a row of 256 symbols and then hit its last one: slow to decode",
     );
+    let [tie, win] = size_demos();
+    add(
+        "size-tie.normal.mvdz",
+        encode_any(&tie)?,
+        &tie,
+        "a frame of 9 bytes whose mode and range bytes are 9: stored (section 3.2)",
+    );
+    add(
+        "size-win.normal.mvdz",
+        encode_any(&win)?,
+        &win,
+        "a frame of 10 bytes whose mode and range bytes are 9: coded (section 3.2)",
+    );
+    for (name, demo, how) in [
+        (
+            "modes.normal.mvdz",
+            modes_demo(),
+            "announcements: type 249 with flags 28 before MVD1 (stored), zeros with a skipped FTEX one, mode 1 frames with i32 extremes, MVD1 then FTEX, FTEX then MVD1, no 28, bare 28 (sections 3.1, 3.2)",
+        ),
+        (
+            "payloads.normal.mvdz",
+            payloads_demo(),
+            "empty ordinary and hidden payloads, command bytes 0 and 255, commands 24, 27, 28, then 37, 23, 48 and 47 cut short after a command that fits (section 5.3)",
+        ),
+        (
+            "layouts.normal.mvdz",
+            layouts_demo(),
+            "a player twice in a frame, a clamped interval, a timed kind 2 frame, player 255 and stat 255, model bits in both entity flag bytes, sound source 600 for entity 88, sounds and beams from 32 and 33 (section 7)",
+        ),
+        (
+            "hidden.normal.mvdz",
+            hidden_demo(),
+            "usercmd records: then a suffix, 28 bytes at a payload end, players 40 and 200, grid ends, the word 0x3BB40001 (section 7.4)",
+        ),
+    ] {
+        add(name, encode_any(&demo)?, &demo, how);
+    }
     let escapes_cut = cut_again(&escapes)?;
     add(
         "escapes.cut.mvdz",

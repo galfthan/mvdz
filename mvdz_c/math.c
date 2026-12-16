@@ -15,10 +15,7 @@ static uint32_t magnitude(int32_t value) {
 
 /* FORMAT.md 4.3 */
 static uint32_t bucket(int32_t value) {
-    if (value == 0) {
-        return 0;
-    }
-    return 2 * bit_length(magnitude(value)) - 1 + (value < 0 ? 1u : 0u);
+    return 2 * bit_length(magnitude(value)) - (value > 0 ? 1u : 0u);
 }
 
 /* The low size_bits of bits as a signed value, by sign extension without signed shifts. */

@@ -20,10 +20,10 @@ func (reader *Reader) Read(buffer []byte) (int, error)
 // the metadata at the end of the file, without decoding
 func ReadTrailer(input io.ReadSeeker) (Trailer, error)
 type Trailer struct {
-    Size     uint64
-    Duration time.Duration
-    CRC32    uint32            // checked by decoding
-    SHA256   [sha256.Size]byte // a claim: not checked by decoding
+    Size       uint64
+    DurationMs uint64            // the low 64 bits of the sum of segment durations
+    CRC32      uint32            // checked by decoding
+    SHA256     [sha256.Size]byte // a claim: not checked by decoding
 }
 
 var (

@@ -2,19 +2,18 @@ package mvdz
 
 import "math/bits"
 
-// bucket is the residual bucket of FORMAT.md 4.3: 0 for zero, else twice the
-// bit length of the magnitude, less one, plus one for a negative value.
+// bucket is the residual bucket of FORMAT.md 4.3: twice the bit length of the
+// magnitude, less one for a positive value.
 func bucket(value int32) byte {
-	if value == 0 {
-		return 0
-	}
 	magnitude := uint32(value)
-	sign := 0
 	if value < 0 {
 		magnitude = -magnitude
-		sign = 1
 	}
-	return byte(2*bits.Len32(magnitude) - 1 + sign)
+	isPositive := 0
+	if value > 0 {
+		isPositive = 1
+	}
+	return byte(2*bits.Len32(magnitude) - isPositive)
 }
 
 // gridFromFloat32Bits is the inverse of gridToFloat32Bits, FORMAT.md 7.4;

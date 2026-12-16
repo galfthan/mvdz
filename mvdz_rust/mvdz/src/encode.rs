@@ -39,7 +39,7 @@ impl Encoder {
     pub fn encode(&self, input: impl Read, mut output: impl Write) -> Result<()> {
         output.write_all(HEADER)?;
         let mut segments = SegmentReader::new(input);
-        // a demo of 2^57 bytes is out of reach: the totals cannot overflow
+        // a demo is shorter than 2^61 bytes; the duration wraps, FORMAT.md 2
         let mut size = 0u64;
         let mut duration_ms = 0u64;
         let mut crc32 = crc32fast::Hasher::new();
@@ -50,7 +50,7 @@ impl Encoder {
                 && let Some(segment) = segments.next_segment()?
             {
                 size += segment.raw().len() as u64;
-                duration_ms += u64::from(segment.duration_ms());
+                duration_ms = duration_ms.wrapping_add(u64::from(segment.duration_ms()));
                 crc32.update(segment.raw());
                 sha256.update(segment.raw());
                 batch.push(segment);
