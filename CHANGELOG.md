@@ -34,8 +34,9 @@ version's files are refused by them. FORMAT.md is rewritten (560 lines, from
   `ErrMemoryLimit` are gone, any input is encoded. `Trailer.DurationMs` (the
   value the file holds) replaces `Trailer.Duration`, which saturated.
 * The trailer duration is the sum of the segment durations modulo 2^64.
-* The sample demos compress to 0.210 of raw (35,902,286 bytes from
-  170,678,286).
+* The 44 sample demos compress to 0.210 of raw (35,902,462 bytes from
+  170,678,286), 12.3 % more than the previous format, for a specification of 561
+  lines instead of 1,507. BENCHMARKS.md is measured for this format.
 
 ## 1.0.0-rc.4
 

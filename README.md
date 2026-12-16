@@ -23,16 +23,16 @@
 
 ## Ratios and speeds
 
-mvdz rows: the Rust tool on 44 sample demos (170.7 MB), this format. Other rows and
-details, for the previous format: [BENCHMARKS.md](BENCHMARKS.md).
+44 sample demos (170.7 MB), one process per demo, the Rust tool; details in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 | format       | size / raw | decode   |
 | ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.21       | 26 MB/s  |
-| mvdz, `-j 4` | 0.21       | 47 MB/s  |
-| gzip -9      | 0.57       | 109 MB/s |
-| xz -9e       | 0.43       | 39 MB/s  |
-| zstd -19     | 0.51       | 157 MB/s |
+| mvdz, `-j 1` | 0.21       | 24 MB/s  |
+| mvdz, `-j 4` | 0.21       | 45 MB/s  |
+| gzip -9      | 0.59       | 92 MB/s  |
+| xz -9        | 0.44       | 31 MB/s  |
+| zstd -19     | 0.52       | 124 MB/s |
 
 ## Implementations
 
@@ -46,9 +46,9 @@ details, for the previous format: [BENCHMARKS.md](BENCHMARKS.md).
 
 **Q1. Why not just compress the `.mvd` with zstd or xz?**
 
-On the same stratified sample, `zstd -19` gives 0.51 of raw and `xz -9e`
-0.43, against about 0.21 for mvdz: mvdz files are about 2.4 times smaller than
-zstd -19 and 2 times smaller than xz -9e ([BENCHMARKS.md](BENCHMARKS.md)).
+On the 44 sample demos, `zstd -19` gives 0.52 of raw and `xz -9` 0.44,
+against 0.21 for mvdz: mvdz files are about 2.5 times smaller than zstd -19
+and 2.1 times smaller than xz -9 ([BENCHMARKS.md](BENCHMARKS.md)).
 A general-purpose compressor sees bytes; mvdz parses the demo, codes each
 field under its own model and codes positions and angles as residuals against
 predictions. The container also gives decoding in order as the file arrives,
