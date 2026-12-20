@@ -421,6 +421,9 @@ static mvdz_error walker_temp_entity(walker *state) {
     if (error.kind == MVDZ_OK && (effect == 5 || effect == 6 || effect == 9)) {
         uint32_t number;
         error = walker_word(state, FIELD_CHANNEL, 2, 2, &number);
+        if (error.kind != MVDZ_OK) {
+            return error;
+        }
         for (uint32_t axis = 0; axis < 3 && error.kind == MVDZ_OK; axis++) {
             bool is_player = number >= 1 && number <= 32;
             uint32_t prediction = is_player ? state->players[number - 1].tracks[axis].last : 0;
