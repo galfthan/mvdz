@@ -223,6 +223,16 @@ impl Interval<'_> {
             }
         }
         self.width = width;
+        // The decoder takes all missing bytes at once: the loop below is mispredicted.
+        if !IS_ENCODE && let Some(next) = self.input.first_chunk::<4>() {
+            let byte_count = self.width.leading_zeros() / 8;
+            let shift = 8 * byte_count;
+            let window = u64::from(self.value) << 32 | u64::from(u32::from_be_bytes(*next));
+            self.value = (window >> (32 - shift)) as u32;
+            self.width <<= shift;
+            self.input = &self.input[byte_count as usize..];
+            return Ok(());
+        }
         while self.width < 1 << 24 {
             if IS_ENCODE {
                 self.output.push((self.value >> 24) as u8);
