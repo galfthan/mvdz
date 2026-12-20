@@ -62,7 +62,7 @@ impl Field {
 }
 
 pub(crate) struct Coder<'a, const IS_ENCODE: bool> {
-    fallback: [Row; Field::Plain as usize + 256],
+    fallback: [Row; Field::Plain as usize + 1],
     models: [Vec<Row>; Field::Plain as usize + 1],
     entries: Vec<u32>,
     interval: Interval<'a>,
@@ -99,11 +99,6 @@ impl<'a> Coder<'a, false> {
 impl<'a, const IS_ENCODE: bool> Coder<'a, IS_ENCODE> {
     #[inline(always)]
     pub(crate) fn symbol(&mut self, field: Field, context: usize, source: u8) -> Result<u8> {
-        let index = if matches!(field, Field::Plain) {
-            field as usize + (context & 255)
-        } else {
-            field as usize
-        };
         if context >= field.context_count() {
             return corrupt("context");
         }
@@ -118,7 +113,7 @@ impl<'a, const IS_ENCODE: bool> Coder<'a, IS_ENCODE> {
         if let Some(symbol) = row.code::<IS_ENCODE>(entries, &mut self.interval, source)? {
             return Ok(symbol);
         }
-        let fallback = &mut self.fallback[index];
+        let fallback = &mut self.fallback[field as usize];
         let symbol = if let Some(symbol) =
             fallback.code::<IS_ENCODE>(entries, &mut self.interval, source)?
         {

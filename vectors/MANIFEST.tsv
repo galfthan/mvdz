@@ -48,8 +48,8 @@ hostile-version.mvdz	error: unsupported MVDZ version	-	byte 4 inverted
 hostile-segment-crc.mvdz	error: corrupt: segment checksum	-	byte 20 inverted
 hostile-mode.mvdz	error: corrupt: segment mode	-	byte 24 inverted
 hostile-initial.mvdz	error: corrupt: frame type	-	byte 25 inverted
-hostile-last.mvdz	error: corrupt: range end	-	byte 732 inverted
-hostile-stop.mvdz	error: corrupt: incomplete file	-	byte 733 inverted
+hostile-last.mvdz	error: corrupt: range end	-	byte 681 inverted
+hostile-stop.mvdz	error: corrupt: incomplete file	-	byte 682 inverted
 hostile-length.mvdz	error: corrupt: segment size	-	u32 at 8 set to 4294967295
 hostile-empty.mvdz	error: corrupt: empty segment	-	u32 at 12 set to 0
 hostile-raw-length.mvdz	error: corrupt: segment too large	-	u32 at 12 set to 262145
@@ -58,17 +58,17 @@ hostile-range-max.mvdz	error: corrupt: range bits	-	u32 at 25 set to 4294967295
 hostile-cut-0.mvdz	error: corrupt: truncated header	-	first 5 bytes
 hostile-cut-1.mvdz	error: corrupt: incomplete file	-	first 8 bytes
 hostile-cut-2.mvdz	error: corrupt: incomplete file	-	first 11 bytes
-hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 788 bytes
+hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 737 bytes
 hostile-trailing.mvdz	error: corrupt: trailing bytes	-	one byte after the trailer
 hostile-swapped.mvdz	error: corrupt: demo size or checksum	-	the width-switch demo with its first two segments exchanged
-hostile-byte.mvdz	error: corrupt: byte	-	commands demo, byte 1463 set to 250
-hostile-command.mvdz	error: corrupt: command	-	commands demo, byte 37 set to 197
-hostile-duplicate-symbol.mvdz	error: corrupt: duplicate symbol	-	commands demo, byte 29 set to 119
-hostile-empty-suffix.mvdz	error: corrupt: empty suffix	-	commands demo, byte 103 set to 255
-hostile-field-length.mvdz	error: corrupt: field length	-	commands demo, byte 29 set to 0
-hostile-hidden-command.mvdz	error: corrupt: hidden command	-	commands demo, byte 203 set to 219
-hostile-range-interval.mvdz	error: corrupt: range interval	-	commands demo, byte 1159 set to 126
-hostile-residual-bucket.mvdz	error: corrupt: residual bucket	-	commands demo, byte 95 set to 233
-hostile-residual-magnitude.mvdz	error: corrupt: residual magnitude	-	commands demo, byte 196 set to 170
-hostile-residual-width.mvdz	error: corrupt: residual width	-	commands demo, byte 140 set to 41
-hostile-unsupported-field.mvdz	error: corrupt: unsupported field	-	commands demo, byte 176 set to 10
+hostile-byte.mvdz	error: corrupt: byte	-	commands demo, byte 1420 set to 124
+hostile-command.mvdz	error: corrupt: command	-	commands demo, byte 26 set to 3
+hostile-duplicate-symbol.mvdz	error: corrupt: duplicate symbol	-	commands demo, byte 25 set to 1
+hostile-empty-suffix.mvdz	error: corrupt: empty suffix	-	commands demo, byte 41 set to 17
+hostile-field-length.mvdz	error: corrupt: field length	-	commands demo, byte 26 set to 1
+hostile-hidden-command.mvdz	error: corrupt: hidden command	-	commands demo, byte 172 set to 40
+hostile-range-interval.mvdz	error: corrupt: range interval	-	commands demo, byte 124 set to 237
+hostile-residual-bucket.mvdz	error: corrupt: residual bucket	-	commands demo, byte 26 set to 66
+hostile-residual-magnitude.mvdz	error: corrupt: residual magnitude	-	commands demo, byte 147 set to 179
+hostile-residual-width.mvdz	error: corrupt: residual width	-	commands demo, byte 126 set to 114
+hostile-unsupported-field.mvdz	error: corrupt: unsupported field	-	commands demo, byte 27 set to 0

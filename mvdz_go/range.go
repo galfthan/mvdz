@@ -79,7 +79,7 @@ var contextCount = [fieldPlain + 1]int{
 // decoding ignores source and returns the symbol read.
 type rangeCoder struct {
 	isEncode bool
-	fallback [fieldPlain + 256]row
+	fallback [fieldPlain + 1]row
 	models   [fieldPlain + 1][]row
 	// The entries of all rows: a byte below its frequency.
 	entries  []uint32
@@ -115,7 +115,7 @@ func newRangeDecoder(body []byte) (*rangeCoder, error) {
 func emptyCoder() *rangeCoder {
 	coder := coders.Get().(*rangeCoder)
 	coder.isEncode = false
-	coder.fallback = [fieldPlain + 256]row{}
+	coder.fallback = [fieldPlain + 1]row{}
 	for index := range coder.models {
 		coder.models[index] = coder.models[index][:0]
 	}
@@ -141,10 +141,6 @@ func (coder *rangeCoder) finish() ([]byte, error) {
 // symbol is FORMAT.md 4.2: the row of the context, the fallback row of the
 // field, then eight bits.
 func (coder *rangeCoder) symbol(field field, context int, source byte) (byte, error) {
-	index := int(field)
-	if field == fieldPlain {
-		index += context & 255
-	}
 	if context >= contextCount[field] {
 		return 0, corrupt("context")
 	}
@@ -158,7 +154,7 @@ func (coder *rangeCoder) symbol(field field, context int, source byte) (byte, er
 	if err != nil || isHit {
 		return symbol, err
 	}
-	fallback := &coder.fallback[index]
+	fallback := &coder.fallback[field]
 	symbol, isHit, err = fallback.code(coder, source)
 	if err != nil {
 		return 0, err

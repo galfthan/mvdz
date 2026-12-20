@@ -212,10 +212,9 @@ level, then append it with count 1 to each row that escaped. A byte
 already present in such a row is an error. No rescaling, sorting or
 exclusions.
 
-`symbol(field, context)` tries the row for that pair, then a fallback row
-for the field, then `bits(8)`. Only levels reached are updated. The
-Plain field has a separate fallback row per preceding plain byte (5.1).
-Fallback and ordinary rows never share counts.
+`symbol(field, context)` tries the row for that pair, then the one
+fallback row of the field, then `bits(8)`. Only levels reached are
+updated. Fallback and ordinary rows never share counts.
 
 The walk forms contexts below these counts. A reader may refuse others.
 1: Header, EntityFrame, StatIndex, Effect. 3: Length. 4: Mask, Channel.
@@ -259,7 +258,7 @@ Writing or reserving past its end is an error.
   suffix and every small field assigned to `plain`.
 
 ```
-plain_byte = byte(Plain, history)      // fallback row indexed by low(8, history)
+plain_byte = byte(Plain, history)
 history = low(16, (history << 8) | plain_byte)
 ```
 
@@ -533,7 +532,7 @@ verified prefix when it reports failure.
 * Use checked output spans. Never allocate from the trailer size. A
   reader needs at most one coded and one raw buffer per active segment
   besides bounded models and walk state. The models are the 87,720
-  context rows of 4.2 and 283 fallback rows. The file imposes no segment
+  context rows of 4.2 and 28 fallback rows. The file imposes no segment
   count allocation.
 * Every completed frame, ordinary command, hidden record or entity
   iteration advances the output. The only other command symbols end

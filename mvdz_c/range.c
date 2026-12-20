@@ -68,7 +68,7 @@ typedef struct range_coder {
     row *rows; /* of all fields, field by field */
     uint32_t row_offsets[FIELD_COUNT];
     uint32_t row_total;
-    row fallback[FIELD_PLAIN + 256];
+    row fallback[FIELD_COUNT];
     uint32_t *entries;
     size_t entry_len;
     size_t entry_capacity;
@@ -187,10 +187,6 @@ static mvdz_error range_coder_residual(range_coder *coder, field field_id, uint3
 /* FORMAT.md 4.2: the context row, the field's fallback row, then eight bits. */
 static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_t context,
                                      uint8_t source, uint8_t *symbol) {
-    uint32_t fallback_index = (uint32_t)field_id;
-    if (field_id == FIELD_PLAIN) {
-        fallback_index += context & 255;
-    }
     if (context >= context_count(field_id)) {
         return corrupt("context");
     }
@@ -205,7 +201,7 @@ static mvdz_error range_coder_symbol(range_coder *coder, field field_id, uint32_
         *symbol = found;
         return ok();
     }
-    row *fallback = &coder->fallback[fallback_index];
+    row *fallback = &coder->fallback[field_id];
     error = row_code(fallback, coder, source, &is_hit, &found);
     if (error.kind == MVDZ_OK && !is_hit) {
         uint32_t bits;

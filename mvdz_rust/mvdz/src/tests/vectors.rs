@@ -170,17 +170,17 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
 fn walk_rules(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
     let base = crate::encode(&commands_demo(), 1)?;
     for (rule, offset, value) in [
-        ("byte", 1463, 250),
-        ("command", 37, 197),
-        ("duplicate symbol", 29, 119),
-        ("empty suffix", 103, 255),
-        ("field length", 29, 0),
-        ("hidden command", 203, 219),
-        ("range interval", 1159, 126),
-        ("residual bucket", 95, 233),
-        ("residual magnitude", 196, 170),
-        ("residual width", 140, 41),
-        ("unsupported field", 176, 10),
+        ("byte", 1420, 124),
+        ("command", 26, 3),
+        ("duplicate symbol", 25, 1),
+        ("empty suffix", 41, 17),
+        ("field length", 26, 1),
+        ("hidden command", 172, 40),
+        ("range interval", 124, 237),
+        ("residual bucket", 26, 66),
+        ("residual magnitude", 147, 179),
+        ("residual width", 126, 114),
+        ("unsupported field", 27, 0),
     ] {
         let mut edited = base.clone();
         edited[offset] = value;
