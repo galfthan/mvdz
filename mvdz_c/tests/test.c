@@ -476,8 +476,10 @@ static void hex_sha256(const uint8_t *data, size_t len, char *hex) {
     uint8_t digest[SHA256_SIZE];
     sha256_hash hash;
     sha256_start(&hash);
-    sha256_update(&hash, data, len / 3);
-    sha256_update(&hash, data + len / 3, len - len / 3);
+    if (len != 0) { /* data is NULL for an empty demo */
+        sha256_update(&hash, data, len / 3);
+        sha256_update(&hash, data + len / 3, len - len / 3);
+    }
     sha256_finish(&hash, digest);
     for (uint32_t index = 0; index < SHA256_SIZE; index++) {
         snprintf(hex + 2 * index, 3, "%02x", (unsigned)digest[index]);
