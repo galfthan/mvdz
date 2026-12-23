@@ -22,7 +22,3 @@ pub(crate) fn read_array<'a, const N: usize>(bytes: &mut &'a [u8]) -> Option<&'a
 pub(crate) fn read_u32(bytes: &mut &[u8]) -> Option<u32> {
     read_array(bytes).map(|le_bytes| u32::from_le_bytes(*le_bytes))
 }
-
-pub(crate) fn read_u64(bytes: &mut &[u8]) -> Option<u64> {
-    read_array(bytes).map(|le_bytes| u64::from_le_bytes(*le_bytes))
-}

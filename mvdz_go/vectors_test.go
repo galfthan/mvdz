@@ -7,7 +7,6 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,7 +65,7 @@ func TestReaderErrorIsSticky(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	file[len(file)-trailerSize+20] ^= 1 // the demo CRC-32
+	file[len(file)-trailerSize+lenFieldSize] ^= 1 // the demo CRC-32
 	reader, err := NewReader(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
@@ -94,22 +93,32 @@ func FuzzDecode(fuzzer *testing.F) {
 	})
 }
 
-func TestReadTrailer(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "float-mvd1.normal.mvdz"))
+func TestReadInfo(test *testing.T) {
+	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "duel.normal.mvdz"))
 	if err != nil {
 		test.Fatal(err)
 	}
-	trailer, err := ReadTrailer(bytes.NewReader(file))
+	info, err := ReadInfo(bytes.NewReader(file))
 	if err != nil {
 		test.Fatal(err)
 	}
-	const expectedSHA256 = "987a33fe15b8a28516d14d408bb65e93c2560929d6324187be4a13aeadd2cdcf"
-	if trailer.Size != 8435 || hex.EncodeToString(trailer.SHA256[:]) != expectedSHA256 {
-		test.Errorf("got size %d and SHA-256 %x", trailer.Size, trailer.SHA256)
+	const expectedSHA256 = "3fe477dc5e4c050fc411d82be87a24c5ec04d6f18b3c6bc0561789a4c4561416"
+	if info.Size != 2027927 || info.DurationMs != 616263 || hex.EncodeToString(info.SHA256[:]) != expectedSHA256 {
+		test.Errorf("got size %d, %d ms and SHA-256 %x", info.Size, info.DurationMs, info.SHA256)
 	}
 	demo, err := decode(file)
-	if err != nil || trailer.CRC32 != crc32.ChecksumIEEE(demo) {
-		test.Errorf("got CRC-32 %08x, %v", trailer.CRC32, err)
+	if err != nil || info.CRC32 != crc32.ChecksumIEEE(demo) {
+		test.Errorf("got CRC-32 %08x, %v", info.CRC32, err)
+	}
+	// FORMAT.md 2: the length rules need no decoding
+	for _, name := range []string{"hostile-empty.mvdz", "hostile-coded-longer.mvdz"} {
+		hostile, err := os.ReadFile(filepath.Join(vectorsDirectory, name))
+		if err != nil {
+			test.Fatal(err)
+		}
+		if _, err := ReadInfo(bytes.NewReader(hostile)); !errors.Is(err, ErrCorrupt) {
+			test.Errorf("%s: got %v", name, err)
+		}
 	}
 	// short files: the error category of the decoder
 	empty, err := encode(nil)
@@ -118,25 +127,14 @@ func TestReadTrailer(test *testing.T) {
 	}
 	for _, fileLen := range []int{0, 3, 4, 8, 30, headerSize + trailerSize - 1} {
 		short := empty[:fileLen]
-		_, trailerErr := ReadTrailer(bytes.NewReader(short))
+		_, infoErr := ReadInfo(bytes.NewReader(short))
 		_, decodeErr := decode(short)
 		isSameCategory := false
 		for _, category := range []error{ErrNotMVDZ, ErrCorrupt} {
-			isSameCategory = isSameCategory || errors.Is(trailerErr, category) && errors.Is(decodeErr, category)
+			isSameCategory = isSameCategory || errors.Is(infoErr, category) && errors.Is(decodeErr, category)
 		}
 		if !isSameCategory {
-			test.Errorf("%d bytes: got %v, decoding %v", fileLen, trailerErr, decodeErr)
-		}
-	}
-}
-
-// The trailer's milliseconds as the file holds them, also above what a time.Duration holds.
-func TestTrailerDuration(test *testing.T) {
-	for _, durationMs := range []uint64{0, 1500, math.MaxUint64} {
-		block := appendTrailer(nil, 0, durationMs, 0, make([]byte, sha256.Size))
-		trailer, err := parseTrailer(block)
-		if err != nil || trailer.DurationMs != durationMs {
-			test.Errorf("%d ms: got %d and %v", durationMs, trailer.DurationMs, err)
+			test.Errorf("%d bytes: got %v, decoding %v", fileLen, infoErr, decodeErr)
 		}
 	}
 }

@@ -1,7 +1,7 @@
 enum {
     FORMAT_VERSION = 1,
     HEADER_SIZE = 8,
-    TRAILER_SIZE = 56,
+    TRAILER_SIZE = 40,
     LEN_FIELD_SIZE = 4,
     /* raw_len, duration_ms and crc32, after the coded length. */
     SEGMENT_FIELDS_SIZE = 4 + 4 + 4,

@@ -19,8 +19,6 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 		return err
 	}
 	segments := segmentReader{input: input}
-	// size: a demo is shorter than 2^61 bytes; durationMs wraps, FORMAT.md 2
-	var size, durationMs uint64
 	demoCRC32 := crc32.NewIEEE()
 	demoSHA256 := sha256.New()
 	for {
@@ -33,8 +31,6 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 			if err != nil {
 				return err
 			}
-			size += uint64(len(segment.raw))
-			durationMs += uint64(segment.durationMs)
 			demoCRC32.Write(segment.raw)
 			demoSHA256.Write(segment.raw)
 			batch = append(batch, segment)
@@ -56,7 +52,7 @@ func (encoder Encoder) Encode(output io.Writer, input io.Reader) error {
 			}
 		}
 	}
-	trailer := appendTrailer(nil, size, durationMs, demoCRC32.Sum32(), demoSHA256.Sum(nil))
+	trailer := appendTrailer(nil, demoCRC32.Sum32(), demoSHA256.Sum(nil))
 	_, err := output.Write(trailer)
 	return err
 }

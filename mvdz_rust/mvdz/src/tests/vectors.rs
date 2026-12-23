@@ -97,10 +97,7 @@ fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     let base = crate::encode(&demo, 1)?;
     let file_parts = parts(&base)?;
     let mut other = file_parts.clone();
-    other.trailer = with_size(&other.trailer, u64::MAX);
-    add("size", other.build(), "a claimed size of 2^64 - 1");
-    let mut other = file_parts.clone();
-    other.trailer = with_crc32(&other.trailer, other.trailer.crc32() ^ 1);
+    other.trailer.crc32 ^= 1;
     add("crc", other.build(), "one bit of the demo CRC flipped");
     let mut other = file_parts.clone();
     other.segments.extend(file_parts.segments.clone());
@@ -762,20 +759,10 @@ fn cut_again(demo: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut segments = parts(&crate::encode(&demo[..first], 1)?)?.segments;
     segments.extend(parts(&all_stored(&demo[first..second]))?.segments);
     segments.extend(parts(&crate::encode(&demo[second..], 1)?)?.segments);
-    let duration_ms = segments
-        .iter()
-        .map(|segment| {
-            u64::from(u32::from_le_bytes([
-                segment[4], segment[5], segment[6], segment[7],
-            ]))
-        })
-        .sum();
-    let trailer = Trailer::new(
-        demo.len() as u64,
-        duration_ms,
-        crc32fast::hash(demo),
-        Sha256::digest(demo).into(),
-    );
+    let trailer = Trailer {
+        crc32: crc32fast::hash(demo),
+        sha256: Sha256::digest(demo).into(),
+    };
     Ok(Parts { trailer, segments }.build())
 }
 
@@ -1036,11 +1023,9 @@ fn section_3_vectors_cut_as_specified() -> anyhow::Result<()> {
         .segments
         .iter()
         .map(|segment| {
-            let raw_len = parse_segment_header(segment)?.raw_len() as usize;
-            anyhow::Ok(
-                (segment.len() < SEGMENT_FIELDS_SIZE + raw_len)
-                    .then(|| segment[SEGMENT_FIELDS_SIZE]),
-            )
+            let coded_len = segment.len() - SEGMENT_FIELDS_SIZE;
+            let raw_len = parse_segment_header(coded_len, segment)?.raw_len() as usize;
+            anyhow::Ok((coded_len < raw_len).then(|| segment[SEGMENT_FIELDS_SIZE]))
         })
         .collect::<anyhow::Result<_>>()?;
     assert_eq!(modes, [None, None, Some(1), Some(2), Some(0)]);
@@ -1293,12 +1278,12 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
     );
     let mut claims = parts(&encode_any(&commands)?)?;
     claims.segments[0][4] ^= 1;
-    claims.trailer = Trailer::new(claims.trailer.size(), 1, claims.trailer.crc32(), [0; 32]);
+    claims.trailer.sha256 = [0; 32];
     add(
         "claims.mvdz",
         claims.build(),
         &commands,
-        "commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)",
+        "commands with a wrong segment duration and SHA-256: not checked (section 8)",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))

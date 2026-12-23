@@ -33,9 +33,10 @@ fn usage() -> ExitCode {
   mvdz decompress [-j threads]
                   [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
                   game.mvdz -> game.mvd beside it
-  mvdz info       file.mvdz...                     trailer as JSON
+  mvdz info       file.mvdz...                     size, duration, CRC-32 and
+                                                   SHA-256 as JSON
   mvdz verify     [-j threads] file.mvdz...        decompress checks, plus the
-                                                   trailer's duration and SHA-256
+                                                   trailer's SHA-256
 '-' as a file name is standard input or output. compress and decompress name
 each output after its input, keep the inputs (--rm deletes each one after its
 output is written), refuse to overwrite an existing file (-f overwrites), and
@@ -285,9 +286,8 @@ fn info(args: &Args) -> Result<(), ExitCode> {
     let mut stdout = std::io::stdout().lock();
     for path in &args.files {
         let file = std::fs::File::open(path).map_err(|error| fail(format!("{path}: {error}")))?;
-        let trailer =
-            mvdz::Trailer::read(file).map_err(|error| fail(format!("{path}: {error}")))?;
-        match writeln!(stdout, "{}", trailer_json(&trailer)) {
+        let info = mvdz::Info::read(file).map_err(|error| fail(format!("{path}: {error}")))?;
+        match writeln!(stdout, "{}", info_json(&info)) {
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
             result => result.map_err(|error| fail(error.to_string()))?,
         }
@@ -318,16 +318,16 @@ fn verify(args: &Args) -> Result<(), ExitCode> {
     Ok(())
 }
 
-fn trailer_json(trailer: &mvdz::Trailer) -> String {
+fn info_json(info: &mvdz::Info) -> String {
     use std::fmt::Write as _;
     // numbers and hexadecimal strings only: nothing needs escaping
     let mut json = format!(
         "{{\"size_bytes\":{},\"duration_ms\":{},\"crc32\":\"{:08x}\",\"sha256\":\"",
-        trailer.size(),
-        trailer.duration().as_millis(),
-        trailer.crc32(),
+        info.size(),
+        info.duration().as_millis(),
+        info.crc32(),
     );
-    for byte in trailer.sha256() {
+    for byte in info.sha256() {
         let _ = write!(json, "{byte:02x}");
     }
     json.push_str("\"}");
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn trailer_json_describes_the_demo() -> anyhow::Result<()> {
+    fn info_json_describes_the_demo() -> anyhow::Result<()> {
         use std::fmt::Write as _;
         const DEM_ALL: u8 = 6;
         const SVC_NOP: u8 = 1;
@@ -365,18 +365,15 @@ mod tests {
         let demo = frame.repeat(1100);
         let mut file = Vec::new();
         mvdz::Encoder::new().encode(std::io::Cursor::new(&demo), &mut file)?;
-        let trailer = mvdz::Trailer::read(std::io::Cursor::new(&file))?;
-        let json: serde_json::Value = serde_json::from_str(&trailer_json(&trailer))?;
-        let sha256 = trailer
-            .sha256()
-            .iter()
-            .fold(String::new(), |mut hex, byte| {
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            });
+        let info = mvdz::Info::read(std::io::Cursor::new(&file))?;
+        let json: serde_json::Value = serde_json::from_str(&info_json(&info))?;
+        let sha256 = info.sha256().iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
         assert_eq!(json["size_bytes"], demo.len());
         assert_eq!(json["duration_ms"], 1100);
-        assert_eq!(json["crc32"], format!("{:08x}", trailer.crc32()));
+        assert_eq!(json["crc32"], format!("{:08x}", info.crc32()));
         assert_eq!(json["sha256"], sha256);
         Ok(())
     }

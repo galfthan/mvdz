@@ -7,7 +7,7 @@ from the symbols read. Sections 1, 2 and 4 to 8 specify decoding, section
 
 ## 1. Conventions
 
-* `u8`, `u16`, `u32`, `u64` are unsigned integers of that many bits.
+* `u8`, `u16` and `u32` are unsigned integers of that many bits.
   `i16` and `i32` are signed, two's complement. All multibyte fields
   are little-endian except the range coder's first and last word, which
   are most significant byte first. Text literals are ASCII.
@@ -46,13 +46,13 @@ from the symbols read. Sections 1, 2 and 4 to 8 specify decoding, section
 ```
 file    := "MVDZ" | 1 u32 | segment* | trailer
 segment := len u32 | raw_len u32 | duration_ms u32 | crc32 u32 | coded[len]
-trailer := 0 u32 | size u64 | duration_ms u64 | crc32 u32 | sha256[32]
+trailer := 0 u32 | crc32 u32 | sha256[32]
 ```
 
 If the first four bytes, or all of a shorter file, are not `MVDZ`, the
 file is not MVDZ. Otherwise a file shorter than eight bytes is corrupt
 and another version is unsupported. The next u32 starts a segment if
-nonzero, the 56-byte trailer otherwise. Both lengths of a segment obey
+nonzero, the 40-byte trailer otherwise. Both lengths of a segment obey
 `1 <= len <= raw_len <= 262144`. Check bounds before allocating. A file
 with no segments decodes to the empty string.
 
@@ -63,17 +63,16 @@ with no segments decodes to the empty string.
   stream (section 4), walk until exactly `raw_len` demo bytes have been
   written (sections 5 to 7), then check the range end.
 * Check each segment's CRC-32 over its raw bytes before releasing them.
-  Concatenate the raw bytes in file order. Check that their total length
-  equals `size`, that the CRC-32 of the whole demo equals the trailer's
-  `crc32`, and that EOF follows the trailer immediately. No successful
-  end of demo before these checks.
+  Concatenate the raw bytes in file order. Check that the CRC-32 of the
+  whole demo equals the trailer's `crc32`, and that EOF follows the
+  trailer immediately. No successful end of demo before these checks.
 
-The encoder writes demo time in milliseconds per segment, the low 64
-bits of their sum in the trailer, and the 32 digest bytes of SHA-256 of
-the entire demo. Duration and SHA-256 are claims and need not be
-checked. To verify them, compare the duration with the segment sum
-modulo 2^64 and the digest with SHA-256 of the decoded demo. Reading
-the last 56 bytes alone cannot verify a file.
+The encoder writes demo time in milliseconds per segment and the 32
+digest bytes of SHA-256 of the entire demo in the trailer. Both are
+claims and need not be checked. To verify the digest, compare it with
+SHA-256 of the decoded demo. The demo's size and duration are the sums
+of `raw_len` and `duration_ms` over the segments, read without
+decoding. Reading the last 40 bytes alone cannot verify a file.
 
 ## 3. Encoder
 
@@ -529,11 +528,10 @@ categories of section 2: not MVDZ, unsupported version, or corrupt. Keep
 I/O and memory errors distinct. A streaming reader may have returned a
 verified prefix when it reports failure.
 
-* Use checked output spans. Never allocate from the trailer size. A
-  reader needs at most one coded and one raw buffer per active segment
-  besides bounded models and walk state. The models are the 87,720
-  context rows of 4.2 and 28 fallback rows. The file imposes no segment
-  count allocation.
+* Use checked output spans. A reader needs at most one coded and one raw
+  buffer per active segment besides bounded models and walk state. The
+  models are the 87,720 context rows of 4.2 and 28 fallback rows. The
+  file imposes no segment count allocation.
 * Every completed frame, ordinary command, hidden record or entity
   iteration advances the output. The only other command symbols end
   the payload. There are at most `raw_len` byte symbols per valid segment.
@@ -551,10 +549,11 @@ verified prefix when it reports failure.
   only for differences, products and division where specified. Handle
   -2^31 without signed negation. A time sum within a segment fits i32
   since a frame is at least six bytes.
-* CRC-32s detect damage. They do not authenticate the file. The trailer
-  duration and SHA-256 are claims a reader may verify; an archive must
-  not trust the SHA-256 of a file it has not verified. The decoded
-  bytes can still contain untrusted game commands and control bytes.
+* CRC-32s detect damage. They do not authenticate the file. The segment
+  durations are claims that no check covers. The trailer SHA-256 is a
+  claim a reader may verify; an archive must not trust the SHA-256 of a
+  file it has not verified. The decoded bytes can still contain
+  untrusted game commands and control bytes.
 * Match the manifest size and SHA-256 for each valid vector. Refuse all
   vectors marked as errors, regardless of the diagnostic text. Files
   named `*.normal.*` are exact encoder output.

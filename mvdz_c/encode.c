@@ -75,9 +75,6 @@ static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz
     if (!write(write_context, header, HEADER_SIZE)) {
         return stopped;
     }
-    /* A demo is shorter than 2^61 bytes; the duration wraps, FORMAT.md 2. */
-    uint64_t size = 0;
-    uint64_t duration_ms = 0;
     uint32_t demo_crc32 = 0;
     sha256_hash demo_sha256;
     sha256_start(&demo_sha256);
@@ -98,17 +95,13 @@ static mvdz_error encode_segments(encoder *buffers, segment_reader *reader, mvdz
         if (!write(write_context, buffers->block, block_len)) {
             return stopped;
         }
-        size += next.raw_len;
-        duration_ms += next.duration_ms;
         demo_crc32 = crc32_update(&buffers->crc32, demo_crc32, next.raw, next.raw_len);
         sha256_update(&demo_sha256, next.raw, next.raw_len);
         segment_reader_advance(reader, next.raw_len);
     }
     uint8_t trailer[TRAILER_SIZE] = {0};
-    put_le_uint64(trailer + LEN_FIELD_SIZE, size);
-    put_le_uint64(trailer + LEN_FIELD_SIZE + 8, duration_ms);
-    put_le_uint32(trailer + LEN_FIELD_SIZE + 16, demo_crc32);
-    sha256_finish(&demo_sha256, trailer + LEN_FIELD_SIZE + 20);
+    put_le_uint32(trailer + LEN_FIELD_SIZE, demo_crc32);
+    sha256_finish(&demo_sha256, trailer + LEN_FIELD_SIZE + 4);
     return write(write_context, trailer, TRAILER_SIZE) ? ok() : stopped;
 }
 

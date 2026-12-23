@@ -12,7 +12,6 @@ import (
 // Reader decodes an MVDZ file to the demo it holds.
 type Reader struct {
 	input       io.Reader
-	rawTotal    uint64 // of the segments decoded
 	demoCRC32   uint32
 	pending     []byte   // a segment length read ahead of a batch
 	ready       [][]byte // decoded and checked segments, in order
@@ -88,7 +87,6 @@ func (reader *Reader) decodeBatch() {
 			reader.deferredErr = errs[index]
 			return
 		}
-		reader.rawTotal += uint64(len(raw))
 		reader.demoCRC32 = crc32.Update(reader.demoCRC32, crc32.IEEETable, raw)
 		reader.ready = append(reader.ready, raw)
 	}
@@ -133,15 +131,10 @@ func (reader *Reader) finish() error {
 	if err != nil {
 		return err
 	}
-	if trailer.Size != reader.rawTotal || trailer.CRC32 != reader.demoCRC32 {
-		return corrupt("demo size or checksum")
+	if trailer.crc32 != reader.demoCRC32 {
+		return corrupt("demo checksum")
 	}
-	var trailing [1]byte
-	count, err := io.ReadFull(reader.input, trailing[:])
-	if count != 0 {
-		return corrupt("trailing bytes")
-	}
-	if err != io.EOF {
+	if err := checkEnd(reader.input); err != nil {
 		return err
 	}
 	return io.EOF

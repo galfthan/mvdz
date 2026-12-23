@@ -5,7 +5,7 @@
 - **Small**: a fifth of the raw demo, a third of its gzip.
 - **Lossless**: exact original bytes, checked by a CRC-32 per segment.
 - **Streaming**: decodes in order as it arrives, segments in parallel.
-- **Self-describing**: size, duration, CRC-32 and SHA-256 in a 56-byte trailer.
+- **Self-describing**: size and duration from the segment headers, CRC-32 and SHA-256 in a 40-byte trailer.
 - **Low memory**: never holds the whole demo.
 - **Specified**: [FORMAT.md](FORMAT.md), with test vectors in `vectors/`.
 - **Implementations**: [Rust](mvdz_rust/README.md), [Go](mvdz_go/README.md), [C](mvdz_c/README.md).
@@ -28,11 +28,11 @@
 
 | format       | size / raw | decode   |
 | ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.21       | 24 MB/s  |
-| mvdz, `-j 4` | 0.21       | 45 MB/s  |
-| gzip -9      | 0.59       | 92 MB/s  |
-| xz -9        | 0.44       | 31 MB/s  |
-| zstd -19     | 0.52       | 124 MB/s |
+| mvdz, `-j 1` | 0.21       | 23 MB/s  |
+| mvdz, `-j 4` | 0.21       | 41 MB/s  |
+| gzip -9      | 0.59       | 81 MB/s  |
+| xz -9        | 0.44       | 29 MB/s  |
+| zstd -19     | 0.52       | 105 MB/s |
 
 ## Implementations
 

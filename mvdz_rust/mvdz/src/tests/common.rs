@@ -5,37 +5,6 @@ use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, ErrorKind, Read};
 
-pub(crate) fn with_size(trailer: &Trailer, size: u64) -> Trailer {
-    Trailer::new(
-        size,
-        duration_ms(trailer),
-        trailer.crc32(),
-        *trailer.sha256(),
-    )
-}
-
-pub(crate) fn with_crc32(trailer: &Trailer, crc32: u32) -> Trailer {
-    Trailer::new(
-        trailer.size(),
-        duration_ms(trailer),
-        crc32,
-        *trailer.sha256(),
-    )
-}
-
-pub(crate) fn with_sha256(trailer: &Trailer, sha256: [u8; 32]) -> Trailer {
-    Trailer::new(
-        trailer.size(),
-        duration_ms(trailer),
-        trailer.crc32(),
-        sha256,
-    )
-}
-
-fn duration_ms(trailer: &Trailer) -> u64 {
-    u64::try_from(trailer.duration().as_millis()).unwrap_or(u64::MAX)
-}
-
 /// Every segment stored: the encoder's fallback.
 pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
     let mut segments = Vec::new();
@@ -45,12 +14,10 @@ pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
         segments.push(segment);
     }
     Parts {
-        trailer: Trailer::new(
-            source.len() as u64,
-            0,
-            crc32fast::hash(source),
-            Sha256::digest(source).into(),
-        ),
+        trailer: Trailer {
+            crc32: crc32fast::hash(source),
+            sha256: Sha256::digest(source).into(),
+        },
         segments,
     }
     .build()
@@ -59,8 +26,9 @@ pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
 pub(crate) fn stored_len(file: &[u8]) -> anyhow::Result<usize> {
     let mut total = 0;
     for segment in parts(file)?.segments {
-        let len = parse_segment_header(&segment)?.raw_len() as usize;
-        if segment.len() == len + SEGMENT_FIELDS_SIZE {
+        let coded_len = segment.len() - SEGMENT_FIELDS_SIZE;
+        let len = parse_segment_header(coded_len, &segment)?.raw_len() as usize;
+        if coded_len == len {
             total += len;
         }
     }

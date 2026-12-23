@@ -2,8 +2,8 @@
 
 use crate::error::{Error, Result, corrupt};
 use crate::format::{
-    HEADER_SIZE, LEN_FIELD_SIZE, SEGMENT_FIELDS_SIZE, TRAILER_SIZE, check_coded_len, check_header,
-    parse_trailer,
+    HEADER_SIZE, LEN_FIELD_SIZE, MAX_RAW_LEN, SEGMENT_FIELDS_SIZE, TRAILER_SIZE, check_end,
+    check_header, parse_trailer, read_up_to,
 };
 use crate::parallel::{parallel_map, thread_count};
 use crate::segment;
@@ -11,14 +11,12 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
-/// Decodes without output and checks the trailer's claims too (FORMAT.md 8).
-///
-/// Beyond what [`Decoder`] checks: the duration against the sum of the segment durations
-/// and the SHA-256 against the demo. `max_threads` 0 is all logical cores.
+/// Decodes without output and checks the trailer's SHA-256 against the demo too
+/// (FORMAT.md 8). `max_threads` 0 is all logical cores.
 ///
 /// # Errors
 ///
-/// As [`Decoder`], and [`Error::Corrupt`] when a claim is wrong.
+/// As [`Decoder`], and [`Error::Corrupt`] when the SHA-256 is wrong.
 pub fn verify(input: impl Read, max_threads: u8) -> Result<()> {
     Decoder::new(input)?.max_threads(max_threads).verify()
 }
@@ -31,7 +29,6 @@ pub(crate) fn decode(file: &[u8], max_threads: u8) -> Result<Vec<u8>> {
     let mut decoder = Decoder::new(file)?.max_threads(max_threads);
     let mut demo = Vec::new();
     while let Some(segment) = decoder.next_segment()? {
-        // the bytes decoded, not the trailer's size: a lying trailer allocates nothing
         if demo.len() + segment.len() > MAX_DEMO_SIZE {
             return Err(Error::MemoryLimit("demo size"));
         }
@@ -45,7 +42,6 @@ pub(crate) fn decode(file: &[u8], max_threads: u8) -> Result<Vec<u8>> {
 #[derive(Debug)]
 pub struct Decoder<R: Read> {
     input: R,
-    raw_total: u64,
     partial_block: Vec<u8>,
     current: Vec<u8>,
     /// Into `current`.
@@ -55,7 +51,6 @@ pub struct Decoder<R: Read> {
     failure: Option<Error>,
     threads: usize,
     demo_crc32: crc32fast::Hasher,
-    duration_ms_total: u64,
     /// Only to verify.
     demo_sha256: Option<Sha256>,
 }
@@ -73,7 +68,6 @@ impl<R: Read> Decoder<R> {
         check_header(&header[..filled])?;
         Ok(Self {
             input,
-            raw_total: 0,
             partial_block: Vec::new(),
             current: Vec::new(),
             position: 0,
@@ -82,7 +76,6 @@ impl<R: Read> Decoder<R> {
             failure: None,
             threads: thread_count(0),
             demo_crc32: crc32fast::Hasher::new(),
-            duration_ms_total: 0,
             demo_sha256: None,
         })
     }
@@ -143,8 +136,6 @@ impl<R: Read> Decoder<R> {
         for result in parallel_map(batch, |body| segment::decode(&body)) {
             match result {
                 Ok(raw) => {
-                    // a demo is shorter than 2^61 bytes, FORMAT.md 1
-                    self.raw_total += raw.len() as u64;
                     self.demo_crc32.update(&raw);
                     if let Some(sha256) = &mut self.demo_sha256 {
                         sha256.update(&raw);
@@ -168,33 +159,24 @@ impl<R: Read> Decoder<R> {
             if can_finish {
                 self.fill(TRAILER_SIZE)?;
                 let trailer = parse_trailer(&self.partial_block)?;
-                if trailer.size() != self.raw_total
-                    || self.demo_crc32.clone().finalize() != trailer.crc32()
+                if self.demo_crc32.clone().finalize() != trailer.crc32 {
+                    return corrupt("demo checksum");
+                }
+                check_end(&mut self.input)?;
+                if let Some(sha256) = self.demo_sha256.take()
+                    && sha256.finalize()[..] != trailer.sha256[..]
                 {
-                    return corrupt("demo size or checksum");
-                }
-                if read_up_to(&mut self.input, &mut [0])? != 0 {
-                    return corrupt("trailing bytes");
-                }
-                if let Some(sha256) = self.demo_sha256.take() {
-                    if trailer.duration().as_millis() != u128::from(self.duration_ms_total) {
-                        return corrupt("trailer duration");
-                    }
-                    if sha256.finalize()[..] != trailer.sha256()[..] {
-                        return corrupt("trailer SHA-256");
-                    }
+                    return corrupt("trailer SHA-256");
                 }
                 self.is_done = true;
             }
             return Ok(None);
         }
-        check_coded_len(u64::from(len))?;
+        if u64::from(len) > MAX_RAW_LEN {
+            return corrupt("segment size");
+        }
         self.fill(LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + len as usize)?;
         self.partial_block.drain(..LEN_FIELD_SIZE);
-        let duration_ms =
-            crate::fields::read_u32(&mut self.partial_block.get(4..).unwrap_or_default())
-                .ok_or(Error::Corrupt("segment header"))?;
-        self.duration_ms_total = self.duration_ms_total.wrapping_add(u64::from(duration_ms));
         Ok(Some(std::mem::take(&mut self.partial_block)))
     }
 
@@ -217,47 +199,3 @@ impl<R: Read> Read for Decoder<R> {
 }
 
 const WOULD_BLOCK: Error = Error::Io(io::ErrorKind::WouldBlock);
-
-/// Fills `buffer` until it is full or the input ends; returns the count.
-fn read_up_to(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match input.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read.min(buffer.len() - filled),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::format::Trailer;
-    use crate::tests::common::{parts, synthetic};
-    use pretty_assertions::assert_eq;
-
-    /// FORMAT.md 2: the trailer holds the sum of the segment durations modulo 2^64.
-    #[test]
-    fn verify_compares_durations_modulo_2_64() -> anyhow::Result<()> {
-        let mut file_parts = parts(&crate::encode(&synthetic(&[], false), 1)?)?;
-        let trailer = file_parts.trailer;
-        let segment_durations = trailer.duration().as_millis() as u64;
-        assert!(segment_durations > 10);
-        let seed = u64::MAX - 10;
-        for (claim, expected) in [
-            (segment_durations - 11, Ok(())),
-            (u64::MAX, Err(Error::Corrupt("trailer duration"))),
-        ] {
-            file_parts.trailer =
-                Trailer::new(trailer.size(), claim, trailer.crc32(), *trailer.sha256());
-            let file = file_parts.build();
-            let mut decoder = Decoder::new(&file[..])?;
-            decoder.duration_ms_total = seed;
-            assert_eq!(decoder.verify(), expected);
-        }
-        Ok(())
-    }
-}

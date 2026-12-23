@@ -17,11 +17,11 @@ type Reader struct{ /* unexported fields */ }
 func NewReader(input io.Reader) (*Reader, error) // reads the header
 func (reader *Reader) Read(buffer []byte) (int, error)
 
-// the metadata at the end of the file, without decoding
-func ReadTrailer(input io.ReadSeeker) (Trailer, error)
-type Trailer struct {
-    Size       uint64
-    DurationMs uint64            // the low 64 bits of the sum of segment durations
+// the segment headers and the trailer, without decoding
+func ReadInfo(input io.ReadSeeker) (Info, error)
+type Info struct {
+    Size       uint64            // the sum of the segments' raw lengths
+    DurationMs uint64            // the sum of the segments' durations: claims, not checked
     CRC32      uint32            // checked by decoding
     SHA256     [sha256.Size]byte // a claim: not checked by decoding
 }
@@ -76,7 +76,7 @@ func check(err error) {
 ```
 
 In memory: encode from a `bytes.Reader` into a `bytes.Buffer`, and decode with
-`io.ReadAll` on a `Reader` over a `bytes.Reader`. `ReadTrailer` gives the size,
+`io.ReadAll` on a `Reader` over a `bytes.Reader`. `ReadInfo` gives the size,
 duration, CRC-32 and SHA-256 without decoding.
 
 Errors are matched with `errors.Is`. Threads follow `GOMAXPROCS`, each holding one
