@@ -1,6 +1,6 @@
 # Benchmarks
 
-mvdz at commit 8742679 (FORMAT.md of 561 lines) against general-purpose compressors,
+mvdz at commit 63a332b (FORMAT.md of 560 lines) against general-purpose compressors,
 with the Rust tool; then the Rust, Go and C implementations side by side; then earlier
 formats.
 
@@ -17,7 +17,7 @@ formats.
 | OS | Linux 7.0 |
 | Build | Rust 1.100, `cargo build --release`, baseline `x86-64`; Go 1.27.4; C: gcc 15.2 `-O2` |
 | Pinning | none |
-| Date | 2026-12-16 |
+| Date | 2026-12-23 |
 
 One process per file, files on tmpfs. Every timed block ran alone, after the 1-minute
 load average had dropped below 0.5, and 3 times; tables give the median. Peak memory is
@@ -41,10 +41,10 @@ The 44 demos:
 
 | format | bytes | size / raw | per demo, min to max (median) |
 |---|---|---|---|
-| **mvdz** | **35,902,462** | **0.210** | 0.081 to 0.319 (0.242) |
+| **mvdz** | **35,882,920** | **0.210** | 0.081 to 0.318 (0.241) |
 | gzip -9 | 100,116,849 | 0.587 | 0.266 to 0.708 (0.598) |
 | xz -9 | 74,729,732 | 0.438 | 0.158 to 0.567 (0.474) |
-| zstd -19 | 89,548,547 | 0.525 | 0.204 to 0.640 (0.546) |
+| zstd -19 | 89,548,214 | 0.525 | 0.204 to 0.640 (0.546) |
 
 Per demo, mvdz is 0.40 to 0.95 of the xz -9 size (median 0.51); the worst case is the
 smallest demo. The archive's own gzip files and `xz -9e` were not measured here.
@@ -63,20 +63,20 @@ processes at once, one thread each):
 
 | decoder | size / raw | 1 process | batch of 4 |
 |---|---|---|---|
-| mvdz, `-j 1` | 0.210 | 24.4 | 92.2 |
-| mvdz, `-j 4` | 0.210 | 45.0 | 86.8 |
-| gzip -9 | 0.587 | 91.7 | 377.7 |
-| xz -9 | 0.438 | 30.8 | 119.1 |
-| zstd -19 | 0.525 | 124.2 | 457.5 |
+| mvdz, `-j 1` | 0.210 | 22.9 | 88.9 |
+| mvdz, `-j 4` | 0.210 | 40.8 | 85.0 |
+| gzip -9 | 0.587 | 80.6 | 320.2 |
+| xz -9 | 0.438 | 29.3 | 117.8 |
+| zstd -19 | 0.525 | 104.6 | 369.1 |
 
 The Rust tool, compress then decompress, one process per demo (`scripts/bench_tool.sh`):
 
 | | seconds | MB/s |
 |---|---|---|
-| compress, `-j 1` | 14.21 | 12.0 |
-| compress, `-j 4` | 7.91 | 21.6 |
-| decompress, `-j 1` | 6.81 | 25.1 |
-| decompress, `-j 4` | 3.68 | 46.4 |
+| compress, `-j 1` | 14.24 | 12.0 |
+| compress, `-j 4` | 7.86 | 21.7 |
+| decompress, `-j 1` | 7.08 | 24.1 |
+| decompress, `-j 4` | 3.69 | 46.3 |
 
 Every segment is decoded and compared before it is written, so compression includes a
 decode. Small demos gain little from threads: a demo below 256 KiB is one segment.
@@ -87,17 +87,17 @@ The largest peak of any of the 44 demos (the largest demo, 35.5 MB):
 
 | | MiB |
 |---|---|
-| compress, `-j 1` | 6.2 |
-| compress, `-j 4` | 14.4 |
-| decompress, `-j 1` | 6.0 |
-| decompress, `-j 4` | 13.3 |
+| compress, `-j 1` | 6.4 |
+| compress, `-j 4` | 14.3 |
+| decompress, `-j 1` | 5.8 |
+| decompress, `-j 4` | 13.4 |
 
 The tool holds one segment of at most 256 KiB and its models per thread, not the demo.
 
 ## Threads
 
 A thread codes one segment at a time; a batch is one segment per thread. With 4
-threads compression takes 0.56 of the one-thread time and decompression 0.54, for about
+threads compression takes 0.55 of the one-thread time and decompression 0.52, for about
 2.3 times the memory (the tables above).
 
 ## Implementations
@@ -111,19 +111,19 @@ The 44 demos, one process per demo (`scripts/bench_tool.sh`), seconds and MB/s:
 
 | | Rust | Go | C |
 |---|---|---|---|
-| compress, 1 thread | 14.21, 12.0 | 19.90, 8.6 | 17.10, 10.0 |
-| compress, 4 threads | 7.91, 21.6 | 9.12, 18.7 | - |
-| decompress, 1 thread | 6.81, 25.1 | 9.99, 17.1 | 8.00, 21.3 |
-| decompress, 4 threads | 3.68, 46.4 | 4.93, 34.6 | - |
+| compress, 1 thread | 14.24, 12.0 | 20.86, 8.2 | 17.62, 9.7 |
+| compress, 4 threads | 7.86, 21.7 | 9.35, 18.3 | - |
+| decompress, 1 thread | 7.08, 24.1 | 10.25, 16.7 | 8.33, 20.5 |
+| decompress, 4 threads | 3.69, 46.3 | 5.10, 33.5 | - |
 
 Peak memory, MiB:
 
 | | Rust | Go | C |
 |---|---|---|---|
-| compress, 1 thread | 6.2 | 11.9 | 3.9 |
-| compress, 4 threads | 14.4 | 27.4 | - |
-| decompress, 1 thread | 6.0 | 11.5 | 3.4 |
-| decompress, 4 threads | 13.3 | 29.5 | - |
+| compress, 1 thread | 6.4 | 11.5 | 3.8 |
+| compress, 4 threads | 14.3 | 26.5 | - |
+| decompress, 1 thread | 5.8 | 11.5 | 3.3 |
+| decompress, 4 threads | 13.4 | 25.9 | - |
 
 ## Against earlier formats
 
@@ -132,15 +132,15 @@ not rebuilt for this document; this format's row is measured as above.
 
 | | rc.4 | master | **this format** |
 |---|---|---|---|
-| FORMAT.md lines | 2,246 | 1,507 | **561** |
-| bytes, 44 demos | 31,817,279 | 31,972,879 | **35,902,462** |
-| compress MB/s, `-j 1` / `-j 4` | 8.0 / 10.0 | 10.5 / 15.7 | **12.0 / 21.6** |
-| decompress MB/s, `-j 1` / `-j 4` | 25.3 / 39.8 | 32.0 / 48.3 | **25.1 / 46.4** |
-| compress peak MiB, `-j 1` / `-j 4` | 227.9 / 237.1 | 15.5 / 22.1 | **6.2 / 14.4** |
-| decompress peak MiB, `-j 1` / `-j 4` | 44.6 / 46.3 | 7.2 / 9.4 | **6.0 / 13.3** |
+| FORMAT.md lines | 2,246 | 1,507 | **560** |
+| bytes, 44 demos | 31,817,279 | 31,972,879 | **35,882,920** |
+| compress MB/s, `-j 1` / `-j 4` | 8.0 / 10.0 | 10.5 / 15.7 | **12.0 / 21.7** |
+| decompress MB/s, `-j 1` / `-j 4` | 25.3 / 39.8 | 32.0 / 48.3 | **24.1 / 46.3** |
+| compress peak MiB, `-j 1` / `-j 4` | 227.9 / 237.1 | 15.5 / 22.1 | **6.4 / 14.3** |
+| decompress peak MiB, `-j 1` / `-j 4` | 44.6 / 46.3 | 7.2 / 9.4 | **5.8 / 13.4** |
 
-This format is larger: 12.3 % over master and 12.8 % over rc.4. It was accepted for a
-simpler format. The specification has 561 lines against 1,507. The three libraries
+This format is larger: 12.2 % over master and 12.8 % over rc.4. It was accepted for a
+simpler format. The specification has 560 lines against 1,507. The three libraries
 have 5,532 lines without tests against 11,029 on master, about half, and the C library
 now encodes too. One thread decodes about as fast as rc.4 and slower than master.
 
