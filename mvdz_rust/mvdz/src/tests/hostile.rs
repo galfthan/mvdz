@@ -49,14 +49,14 @@ fn structure_rules() -> anyhow::Result<()> {
     assert_eq!(file_parts.build(), file);
     // decoding does not recompute the SHA-256, so the file decodes
     let mut edited = file_parts.clone();
-    edited.trailer = with_sha256(&edited.trailer, [0xff; 32]);
+    edited.trailer.sha256 = [0xff; 32];
     let other_sha256 = edited.build();
     assert_eq!(
         readers_agree(&other_sha256, "another SHA-256").context("every reader refuses")?,
         demo
     );
     assert_eq!(
-        *Trailer::read(Cursor::new(&other_sha256))?.sha256(),
+        *crate::Info::read(Cursor::new(&other_sha256))?.sha256(),
         [0xff; 32]
     );
     let mut edited = file_parts.clone();
@@ -102,7 +102,6 @@ fn declared_sizes() -> anyhow::Result<()> {
     let mut edited = file_parts.clone();
     let mut segment = segment_header_bytes(u32::try_from(MAX_RAW_LEN)?, 0, 0);
     segment.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0, 0]);
-    edited.trailer = with_size(&edited.trailer, MAX_RAW_LEN);
     edited.segments = vec![segment];
     refused(&edited.build(), "256 KiB segment in 9 bytes", is_corrupt);
     let mut edited = file_parts.clone();
@@ -110,9 +109,6 @@ fn declared_sizes() -> anyhow::Result<()> {
     refused(&edited.build(), "coded length", |error| {
         *error == Error::Corrupt("segment size")
     });
-    let mut edited = file_parts.clone();
-    edited.trailer = with_size(&edited.trailer, 60 << 30);
-    refused(&edited.build(), "60 GB trailer", is_corrupt);
     let mut past_end = file[..HEADER_SIZE].to_vec();
 
     past_end.extend_from_slice(&u32::MAX.to_le_bytes());

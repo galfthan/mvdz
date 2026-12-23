@@ -2,7 +2,6 @@ package mvdz
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -110,16 +109,12 @@ func (segment segment) encode() ([]byte, error) {
 // decodeSegment is FORMAT.md 2: fields the segment fields, then the coded
 // bytes.
 func decodeSegment(fields []byte) ([]byte, error) {
-	rawLen := binary.LittleEndian.Uint32(fields)
-	segmentCRC32 := binary.LittleEndian.Uint32(fields[8:])
-	if rawLen == 0 {
-		return nil, corrupt("empty segment")
-	}
-	if rawLen > maxRawLen {
-		return nil, corrupt("segment too large")
-	}
 	coded := fields[segmentFieldsSize:]
-	raw := make([]byte, rawLen)
+	header, err := parseSegmentHeader(len(coded), fields)
+	if err != nil {
+		return nil, err
+	}
+	raw := make([]byte, header.rawLen)
 	if len(coded) == len(raw) {
 		copy(raw, coded)
 	} else {
@@ -127,9 +122,6 @@ func decodeSegment(fields []byte) ([]byte, error) {
 			return nil, corrupt("mode")
 		}
 		mode := coded[0]
-		if len(coded) > len(raw) {
-			return nil, corrupt("coded length")
-		}
 		if mode > 2 {
 			return nil, corrupt("segment mode")
 		}
@@ -146,7 +138,7 @@ func decodeSegment(fields []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if crc32.ChecksumIEEE(raw) != segmentCRC32 {
+	if crc32.ChecksumIEEE(raw) != header.crc32 {
 		return nil, corrupt("segment checksum")
 	}
 	return raw, nil

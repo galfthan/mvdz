@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "mvdz"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "crc32fast",
  "sha2",

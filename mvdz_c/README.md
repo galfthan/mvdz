@@ -77,14 +77,16 @@ Build it with the library: `cc -std=c99 -Imvdz_c hello.c mvdz_c/mvdz.c -o hello`
 In memory: a `read` that copies from a buffer, a `write` that appends to one.
 `tests/test.c` has both (`read_bytes_from`, `collect_segment`).
 
-- `write` receives a segment after its CRC-32 is checked. The demo size and CRC-32
-  checks come after the last segment, so an error can follow segments already written:
+- `write` receives a segment after its CRC-32 is checked. The demo CRC-32
+  check comes after the last segment, so an error can follow segments already written:
   discard them.
 - Errors: `MVDZ_NOT_MVDZ`, `MVDZ_UNSUPPORTED_VERSION`, `MVDZ_CORRUPT` (`message` is the
   rule of FORMAT.md that was broken; a read that ends early is "incomplete file"),
   `MVDZ_IO` (`read` returned a negative count or more than asked), `MVDZ_MEMORY_LIMIT`
   (`malloc` failed), `MVDZ_STOPPED` (`write` returned false).
-- The trailer's duration and SHA-256 are not checked (FORMAT.md 2).
+- The trailer's SHA-256 is not checked (FORMAT.md 2).
+- No info function: a demo's size and duration are the sums of `raw_len` and
+  `duration_ms` over the segment headers (FORMAT.md 2).
 - `mvdz_encode` accepts any bytes and writes the header, each segment, then the trailer.
   Every segment is decoded and compared before it is written (`MVDZ_INTERNAL` if not).
   One thread; the Rust and Go encoders also code segments in parallel.

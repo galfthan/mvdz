@@ -229,7 +229,7 @@ fn verify_checks_the_claims() -> anyhow::Result<()> {
     assert_eq!(
         stderr,
         format!(
-            "error: {}: corrupt: trailer duration\nerror: {}: corrupt: demo size or checksum\n",
+            "error: {}: corrupt: trailer SHA-256\nerror: {}: corrupt: demo checksum\n",
             claims.display(),
             corrupt.display()
         )

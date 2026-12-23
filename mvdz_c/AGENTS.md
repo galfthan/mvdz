@@ -40,8 +40,7 @@ scope, variable lifespan, `1 << N` bit constants, `_` between words of constant 
   supported compiler; write it as an explicit cast.
 - Every index that comes from the file is checked before use. Input goes through
   `read_full`; the walk takes its output spans through `walker_take`, which checks them.
-- Format quantities in `uint32_t`/`uint64_t`, memory lengths in `size_t`; sums a file
-  declares are compared in 64 bits (FORMAT.md 8). 32-bit targets must work.
+- Format quantities in `uint32_t`, memory lengths in `size_t`. 32-bit targets must work.
 - Every allocation goes through `allocate` or `calloc` and is checked:
   `out_of_memory()`. One exit path per function that owns memory.
 - No `memcpy` with a NULL pointer, also for a length of 0.

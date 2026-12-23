@@ -35,7 +35,7 @@ pub(crate) use decode::decode;
 #[cfg(test)]
 pub(crate) use encode::encode;
 pub use error::{Error, Result};
-pub use format::Trailer;
+pub use format::Info;
 
 #[cfg(feature = "fuzz")]
 #[doc(hidden)]

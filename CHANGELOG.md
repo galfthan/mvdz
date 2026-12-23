@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.0-rc.6
+
+**Format change: the trailer no longer holds the demo's size and duration.**
+Files of 1.0.0-rc.5 are refused (version 1 is reused: rc formats are not
+numbered), and this version's files are refused by it.
+
+* The trailer is 40 bytes: the demo's CRC-32 and SHA-256. The demo's size and
+  duration are the sums of the segment headers' raw lengths and durations,
+  read without decoding.
+* Rust `Info::read` replaces `Trailer::read`; Go `ReadInfo` and `Info` replace
+  `ReadTrailer` and `Trailer`. They read the segment headers and the trailer
+  from a seekable file. `mvdz info` prints the same JSON as before.
+* Decoding compares no size: the error `demo checksum` replaces
+  `demo size or checksum`. `mvdz verify` and `mvdz::verify` check the SHA-256
+  only; a segment's duration is a claim that nothing checks.
+* The vectors are regenerated; `hostile-size.mvdz` is gone.
+
 ## 1.0.0-rc.5
 
 **Format change: a new, minimal format.** Files of earlier release candidates

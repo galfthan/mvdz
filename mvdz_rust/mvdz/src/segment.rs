@@ -69,10 +69,6 @@ impl Segment {
         &self.raw
     }
 
-    pub(crate) fn duration_ms(&self) -> u32 {
-        self.duration_ms
-    }
-
     /// FORMAT.md 3.2: coded, or stored when coding does not shrink it. A walk over whole
     /// frames cannot fail.
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
@@ -104,17 +100,16 @@ impl Segment {
 }
 
 pub(crate) fn decode(body: &[u8]) -> Result<Vec<u8>> {
-    let header = parse_segment_header(body)?;
-    let coded = &body[SEGMENT_FIELDS_SIZE..];
+    let (fields, coded) = body
+        .split_at_checked(SEGMENT_FIELDS_SIZE)
+        .ok_or(Error::Corrupt("segment header"))?;
+    let header = parse_segment_header(coded.len(), fields)?;
     let len = header.raw_len() as usize;
     let mut raw = try_zeroed(len)?;
     if coded.len() == len {
         raw.copy_from_slice(coded);
     } else {
         let (&mode, bytes) = coded.split_first().ok_or(Error::Corrupt("mode"))?;
-        if coded.len() > len {
-            return corrupt("coded length");
-        }
         if mode > 2 {
             return corrupt("segment mode");
         }

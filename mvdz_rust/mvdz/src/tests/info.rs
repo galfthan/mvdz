@@ -1,6 +1,6 @@
 use super::common::*;
-use crate::Error;
-use crate::format::{HEADER_SIZE, TRAILER_SIZE, Trailer};
+use crate::format::{HEADER_SIZE, TRAILER_SIZE};
+use crate::{Error, Info};
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
@@ -9,82 +9,89 @@ use std::io::Cursor;
 use std::time::Duration;
 
 #[test]
-fn trailer_describes_the_demo() -> anyhow::Result<()> {
-    /// Of `duration_ms` in a segment's fields.
-    const DURATION_OFFSET: usize = 4;
+fn info_describes_the_demo() -> anyhow::Result<()> {
     let small = synthetic(&[(0, "{\"x\":1}")], false);
     for demo in [small.clone(), several_segments(&small)] {
         let file = crate::encode(&demo, 1)?;
-        let trailer = Trailer::read(Cursor::new(&file))?;
+        let info = Info::read(Cursor::new(&file))?;
         assert_eq!(&file[..4], b"MVDZ");
-        assert_eq!(trailer.size(), demo.len() as u64);
+        assert_eq!(info.size(), demo.len() as u64);
         let duration = Duration::from_millis(
             (0..50).map(|frame| 13 + frame % 3).sum::<u64>() * (demo.len() / small.len()) as u64
                 + 5 * (demo.len() / small.len()) as u64,
         );
-        assert_eq!(trailer.duration(), duration);
-        let segment_durations: u64 = parts(&file)?
-            .segments
-            .iter()
-            .filter_map(|segment| crate::fields::read_u32(&mut &segment[DURATION_OFFSET..]))
-            .map(u64::from)
-            .sum();
-        assert_eq!(Duration::from_millis(segment_durations), trailer.duration());
-        assert_eq!(trailer.crc32(), crc32fast::hash(&demo));
-        assert_eq!(*trailer.sha256(), <[u8; 32]>::from(Sha256::digest(&demo)));
-        assert_eq!(trailer.bytes(), file[file.len() - TRAILER_SIZE..]);
-        assert_eq!(parts(&file)?.trailer, trailer);
+        assert_eq!(info.duration(), duration);
+        assert_eq!(info.crc32(), crc32fast::hash(&demo));
+        assert_eq!(*info.sha256(), <[u8; 32]>::from(Sha256::digest(&demo)));
+        let file_parts = parts(&file)?;
         assert_eq!(
-            parts(&file)?.segments.len() > 1,
+            file_parts.trailer.bytes(),
+            file[file.len() - TRAILER_SIZE..]
+        );
+        assert_eq!(
+            file_parts.segments.len() > 1,
             demo.len() > crate::format::MAX_RAW_LEN as usize
         );
         assert_eq!(
-            readers_agree(&file, "trailer").context("every reader refuses")?,
+            readers_agree(&file, "info").context("every reader refuses")?,
             demo
+        );
+        let mut trailing = file;
+        trailing.push(0);
+        assert_eq!(
+            Info::read(Cursor::new(&trailing)),
+            Err(Error::Corrupt("trailing bytes"))
+        );
+    }
+    Ok(())
+}
+
+/// FORMAT.md 2: `1 <= len <= raw_len <= 262144` needs no decoding.
+#[test]
+fn info_refuses_bad_segment_lengths() -> anyhow::Result<()> {
+    let file_parts = parts(&crate::encode(&synthetic(&[], false), 1)?)?;
+    let cases = [
+        (0, "empty segment"),
+        (
+            u32::try_from(crate::format::MAX_RAW_LEN)? + 1,
+            "segment too large",
+        ),
+        (1, "coded length"),
+    ];
+    for (raw_len, message) in cases {
+        let mut edited = file_parts.clone();
+        edited.segments[0][..4].copy_from_slice(&raw_len.to_le_bytes());
+        assert_eq!(
+            Info::read(Cursor::new(edited.build())),
+            Err(Error::Corrupt(message))
         );
     }
     Ok(())
 }
 
 #[test]
-fn verify_checks_the_claims() -> anyhow::Result<()> {
+fn verify_checks_the_sha256() -> anyhow::Result<()> {
+    /// Of `duration_ms` in a segment's fields.
+    const DURATION_OFFSET: usize = 4;
     let file = crate::encode(&several_segments(&synthetic(&[], false)), 2)?;
     crate::verify(&file[..], 2)?;
     let file_parts = parts(&file)?;
-    let trailer = file_parts.trailer;
-    let mut other_sha256 = *trailer.sha256();
-    other_sha256[0] ^= 1;
-    let duration_ms = trailer.duration().as_millis() as u64;
-    let cases = [
-        (
-            Trailer::new(
-                trailer.size(),
-                duration_ms + 1,
-                trailer.crc32(),
-                *trailer.sha256(),
-            ),
-            "trailer duration",
-        ),
-        (with_sha256(&trailer, other_sha256), "trailer SHA-256"),
-        (
-            with_crc32(&trailer, trailer.crc32() ^ 1),
-            "demo size or checksum",
-        ),
-    ];
-    for (edited_trailer, message) in cases {
-        let mut edited = file_parts.clone();
-        edited.trailer = edited_trailer;
-        assert_eq!(
-            crate::verify(&edited.build()[..], 2),
-            Err(Error::Corrupt(message))
-        );
-    }
-    let mut edited = file_parts;
-    edited.segments[0][4] ^= 1;
+    let mut edited = file_parts.clone();
+    edited.trailer.sha256[0] ^= 1;
     assert_eq!(
-        crate::verify(&edited.build()[..], 1),
-        Err(Error::Corrupt("trailer duration"))
+        crate::verify(&edited.build()[..], 2),
+        Err(Error::Corrupt("trailer SHA-256"))
     );
+    let mut edited = file_parts.clone();
+    edited.trailer.crc32 ^= 1;
+    assert_eq!(
+        crate::verify(&edited.build()[..], 2),
+        Err(Error::Corrupt("demo checksum"))
+    );
+    // a segment's duration is a claim
+    let mut edited = file_parts;
+    edited.segments[0][DURATION_OFFSET] ^= 1;
+    assert_eq!(crate::verify(&edited.build()[..], 1), Ok(()));
     Ok(())
 }
 
@@ -95,22 +102,12 @@ fn wrong_trailer_fields_are_refused() -> anyhow::Result<()> {
     let file_parts = parts(&file)?;
     assert!(file_parts.segments.len() >= 3);
     assert_eq!(file_parts.build(), file);
-    #[expect(clippy::type_complexity, reason = "a table of named edits")]
-    let cases: [(&str, fn(&Trailer) -> Trailer); 3] = [
-        ("size + 1", |trailer| with_size(trailer, trailer.size() + 1)),
-        ("size - 1", |trailer| with_size(trailer, trailer.size() - 1)),
-        ("crc", |trailer| with_crc32(trailer, trailer.crc32() ^ 1)),
-    ];
-    for (what, edit) in cases {
-        let mut edited = file_parts.clone();
-        edited.trailer = edit(&edited.trailer);
-        assert!(readers_agree(&edited.build(), what).is_none(), "{what}");
-    }
+    let mut edited = file_parts.clone();
+    edited.trailer.crc32 ^= 1;
+    assert!(readers_agree(&edited.build(), "crc").is_none());
     // the SHA-256 names the demo: decoding does not recompute it
     let mut edited = file_parts.clone();
-    let mut other_sha256 = *edited.trailer.sha256();
-    other_sha256[31] ^= 1;
-    edited.trailer = with_sha256(&edited.trailer, other_sha256);
+    edited.trailer.sha256[31] ^= 1;
     assert_eq!(
         readers_agree(&edited.build(), "sha256").context("every reader refuses")?,
         demo
@@ -202,7 +199,7 @@ fn sha256_is_not_checked_on_decode() -> anyhow::Result<()> {
     let demo = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
     let file = crate::encode(&demo, 1)?;
     let mut file_parts = parts(&file)?;
-    file_parts.trailer = with_sha256(&file_parts.trailer, [0xff; 32]);
+    file_parts.trailer.sha256 = [0xff; 32];
     let other = file_parts.build();
     let decoded = crate::decode(&other, 1)?;
     assert_eq!(decoded, demo);
@@ -225,22 +222,20 @@ fn sha256_is_not_checked_on_decode() -> anyhow::Result<()> {
 
 /// Short files: the same error kind as the decoder.
 #[test]
-fn trailer_cannot_overlap_header() -> anyhow::Result<()> {
+fn short_files_are_refused_as_by_the_decoder() -> anyhow::Result<()> {
     let file = crate::encode(&[], 1)?;
     assert_eq!(file.len(), HEADER_SIZE + TRAILER_SIZE);
     for len in [0, 3, 4, 8, 30, HEADER_SIZE + TRAILER_SIZE - 1] {
         let short = &file[..len];
-        let trailer_error = Trailer::read(Cursor::new(short)).err();
+        let info_error = Info::read(Cursor::new(short)).err();
         let decoder_error = crate::decode(short, 1).err();
-        let is_same_kind = match (trailer_error, decoder_error) {
+        let is_same_kind = match (info_error, decoder_error) {
             (Some(Error::Corrupt(_)), Some(Error::Corrupt(_))) => true,
-            (trailer_error, decoder_error) => {
-                trailer_error.is_some() && trailer_error == decoder_error
-            }
+            (info_error, decoder_error) => info_error.is_some() && info_error == decoder_error,
         };
         assert!(
             is_same_kind,
-            "{len} bytes: {trailer_error:?}, {decoder_error:?}"
+            "{len} bytes: {info_error:?}, {decoder_error:?}"
         );
     }
     Ok(())

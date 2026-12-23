@@ -160,7 +160,7 @@ scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_rust/target/release/mvd
 scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_rust/target/release/mvdz -j 4
 scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_c/mvdz_bench
 
-# every check, including the trailer's duration and SHA-256
+# every check, including the trailer's SHA-256
 mvdz_rust/target/release/mvdz verify demos/cli-bench/mvdz/*.mvdz
 
 # round trips of every demo

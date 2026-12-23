@@ -8,11 +8,11 @@ import (
 	"io"
 )
 
-// Trailer describes the demo, FORMAT.md 2.
-type Trailer struct {
-	Size       uint64
-	DurationMs uint64 // the low 64 bits of the sum of the segment durations
-	CRC32      uint32
+// Info describes the demo as the file does.
+type Info struct {
+	Size       uint64            // the sum of the segments' raw lengths
+	DurationMs uint64            // the sum of the segments' durations: claims, not checked
+	CRC32      uint32            // of the demo
 	SHA256     [sha256.Size]byte // a claim of the encoder: not checked by decoding
 }
 
@@ -22,35 +22,58 @@ const (
 	lenFieldSize      = 4
 	segmentFieldsSize = 4 + 4 + 4
 	maxRawLen         = 1 << 18
-	trailerSize       = 56
+	trailerSize       = 40
 )
 
-// ReadTrailer reads the metadata at the end of a file without checking the
-// segments.
-func ReadTrailer(input io.ReadSeeker) (Trailer, error) {
-	block := make([]byte, headerSize)
-	count, err := io.ReadFull(input, block)
+// ReadInfo reads the segment headers and the trailer, without decoding:
+// nothing is checked against the demo.
+func ReadInfo(input io.ReadSeeker) (Info, error) {
+	header := make([]byte, headerSize)
+	count, err := io.ReadFull(input, header)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return Trailer{}, err
+		return Info{}, err
 	}
-	if err := checkHeader(block[:count]); err != nil {
-		return Trailer{}, err
+	if err := checkHeader(header[:count]); err != nil {
+		return Info{}, err
 	}
-	fileLen, err := input.Seek(0, io.SeekEnd)
+	var info Info
+	lenField := make([]byte, lenFieldSize)
+	fields := make([]byte, segmentFieldsSize)
+	for {
+		if err := readFull(input, lenField); err != nil {
+			return Info{}, err
+		}
+		codedLen := binary.LittleEndian.Uint32(lenField)
+		if codedLen == 0 {
+			break
+		}
+		if err := readFull(input, fields); err != nil {
+			return Info{}, err
+		}
+		segment, err := parseSegmentHeader(int(codedLen), fields)
+		if err != nil {
+			return Info{}, err
+		}
+		info.Size += uint64(segment.rawLen)
+		info.DurationMs += uint64(segment.durationMs)
+		if _, err := input.Seek(int64(codedLen), io.SeekCurrent); err != nil {
+			return Info{}, err
+		}
+	}
+	// its zero length field is read
+	block := make([]byte, trailerSize)
+	if err := readFull(input, block[lenFieldSize:]); err != nil {
+		return Info{}, err
+	}
+	if err := checkEnd(input); err != nil {
+		return Info{}, err
+	}
+	trailer, err := parseTrailer(block)
 	if err != nil {
-		return Trailer{}, err
+		return Info{}, err
 	}
-	if fileLen < int64(headerSize+trailerSize) {
-		return Trailer{}, corrupt("truncated trailer")
-	}
-	if _, err := input.Seek(fileLen-trailerSize, io.SeekStart); err != nil {
-		return Trailer{}, err
-	}
-	block = make([]byte, trailerSize)
-	if err := readFull(input, block); err != nil {
-		return Trailer{}, err
-	}
-	return parseTrailer(block)
+	info.CRC32, info.SHA256 = trailer.crc32, trailer.sha256
+	return info, nil
 }
 
 // checkHeader is FORMAT.md 2: a complete header of another version is
@@ -68,23 +91,23 @@ func checkHeader(block []byte) error {
 	return nil
 }
 
-func parseTrailer(block []byte) (Trailer, error) {
+// trailer is FORMAT.md 2, after its zero length field.
+type trailer struct {
+	crc32  uint32
+	sha256 [sha256.Size]byte
+}
+
+func parseTrailer(block []byte) (trailer, error) {
 	if len(block) != trailerSize || binary.LittleEndian.Uint32(block) != 0 {
-		return Trailer{}, corrupt("trailer")
+		return trailer{}, corrupt("trailer")
 	}
-	trailer := Trailer{
-		Size:       binary.LittleEndian.Uint64(block[4:]),
-		DurationMs: binary.LittleEndian.Uint64(block[12:]),
-		CRC32:      binary.LittleEndian.Uint32(block[20:]),
-	}
-	copy(trailer.SHA256[:], block[24:])
+	trailer := trailer{crc32: binary.LittleEndian.Uint32(block[4:])}
+	copy(trailer.sha256[:], block[8:])
 	return trailer, nil
 }
 
-func appendTrailer(file []byte, size, durationMs uint64, crc32 uint32, sha256 []byte) []byte {
+func appendTrailer(file []byte, crc32 uint32, sha256 []byte) []byte {
 	file = binary.LittleEndian.AppendUint32(file, 0)
-	file = binary.LittleEndian.AppendUint64(file, size)
-	file = binary.LittleEndian.AppendUint64(file, durationMs)
 	file = binary.LittleEndian.AppendUint32(file, crc32)
 	return append(file, sha256...)
 }
@@ -96,6 +119,45 @@ func appendSegment(file []byte, raw []byte, durationMs uint32, coded []byte) []b
 	file = binary.LittleEndian.AppendUint32(file, durationMs)
 	file = binary.LittleEndian.AppendUint32(file, crc32.ChecksumIEEE(raw))
 	return append(file, coded...)
+}
+
+type segmentHeader struct {
+	rawLen     uint32
+	durationMs uint32 // a claim of the encoder: not checked
+	crc32      uint32
+}
+
+// parseSegmentHeader is FORMAT.md 2: 1 <= len <= raw_len <= 262144, for a
+// codedLen that is not zero.
+func parseSegmentHeader(codedLen int, fields []byte) (segmentHeader, error) {
+	header := segmentHeader{
+		rawLen:     binary.LittleEndian.Uint32(fields),
+		durationMs: binary.LittleEndian.Uint32(fields[4:]),
+		crc32:      binary.LittleEndian.Uint32(fields[8:]),
+	}
+	if header.rawLen == 0 {
+		return segmentHeader{}, corrupt("empty segment")
+	}
+	if header.rawLen > maxRawLen {
+		return segmentHeader{}, corrupt("segment too large")
+	}
+	if codedLen > int(header.rawLen) {
+		return segmentHeader{}, corrupt("coded length")
+	}
+	return header, nil
+}
+
+// checkEnd is FORMAT.md 2: EOF follows the trailer immediately.
+func checkEnd(input io.Reader) error {
+	var trailing [1]byte
+	count, err := io.ReadFull(input, trailing[:])
+	if count != 0 {
+		return corrupt("trailing bytes")
+	}
+	if err != io.EOF {
+		return err
+	}
+	return nil
 }
 
 func readFull(input io.Reader, block []byte) error {

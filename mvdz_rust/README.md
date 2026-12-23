@@ -19,13 +19,14 @@ impl<R: Read> Decoder<R> {
     pub fn max_threads(self, max_threads: u8) -> Self     // 0, the default: one per core
 }
 
-// decodes without output; also checks the trailer's duration and SHA-256
+// decodes without output; also checks the trailer's SHA-256
 pub fn verify(input: impl Read, max_threads: u8) -> Result<()>
 
-impl Trailer {
+// the segment headers and the trailer, without decoding
+impl Info {
     pub fn read(input: impl Read + Seek) -> Result<Self>
-    pub fn size(&self) -> u64
-    pub fn duration(&self) -> Duration
+    pub fn size(&self) -> u64                             // the sum over the segments
+    pub fn duration(&self) -> Duration                    // the sum over the segments: claims
     pub fn crc32(&self) -> u32                            // checked by decoding
     pub fn sha256(&self) -> &[u8; 32]                     // a claim: checked by verify only
 }
@@ -58,11 +59,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 In memory: give `encode` a `std::io::Cursor` over the demo and a `Vec` to write to, and
 call `read_to_end` on a `Decoder` over a slice. `Encoder::new().max_threads(4)`, and
 the same on a `Decoder`: each thread holds one segment of at most 256 KiB and its models.
-`Trailer::read(file)` gives the size, duration, CRC-32 and SHA-256 without decoding.
+`Info::read(file)` gives the size, duration, CRC-32 and SHA-256 without decoding.
 
 Decoders never panic on corrupt input; they return an error. `Decoder` yields only
 checked bytes: each segment's CRC-32 is checked before its bytes are returned, the
-demo size and CRC-32 before the end.
+demo CRC-32 before the end.
 
 Decoding during a download: the input fails with `ErrorKind::WouldBlock` when no bytes
 have arrived, `read` passes it on, call `read` again. `Decoder::new` needs the whole
@@ -73,12 +74,12 @@ header (8 bytes).
 ```
 mvdz compress   [-j threads] [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
 mvdz decompress [-j threads] [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
-mvdz info       file.mvdz...                 trailer as JSON
-mvdz verify     [-j threads] file.mvdz...    decompress checks, plus duration and SHA-256
+mvdz info       file.mvdz...                 size, duration, CRC-32 and SHA-256 as JSON
+mvdz verify     [-j threads] file.mvdz...    decompress checks, plus the SHA-256
 ```
 
 `verify` prints `file: ok` per good file and exits 1 if any file fails. `decompress`
-does not check the trailer's duration and SHA-256: they are claims (FORMAT.md 8).
+does not check the trailer's SHA-256: it is a claim (FORMAT.md 8).
 
 `mvdz` without arguments prints the full usage. Build it with `cargo build --release`
 (`target/release/mvdz`) or `cargo install --path mvdz_cli`.
@@ -112,4 +113,5 @@ cargo test --doc              # the documentation examples, which nextest leaves
 ## Dependencies
 
 All permissive, all pure Rust: `sha2` and its RustCrypto dependencies and `crc32fast`
-(MIT/Apache-2.0); the tests also use `serde_json`.
+(MIT/Apache-2.0); the tests also use `anyhow`, `pretty_assertions` and `serde_json`,
+the benchmark `criterion`.

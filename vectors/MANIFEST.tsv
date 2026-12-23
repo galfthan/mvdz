@@ -35,11 +35,10 @@ payloads.normal.mvdz	0d71b133af49396f634c811db280096e75c8e048061d3f2b6cec7e2bf88
 layouts.normal.mvdz	d6c6756a68de12f0175ee0c7766e1231c0347ee6ee5dca7270bb7fd05ccd601f	1149	a player twice in a frame, a clamped interval, a timed kind 2 frame, player 255 and stat 255, model bits in both entity flag bytes, sound source 600 for entity 88, sounds and beams from 32 and 33 (section 7)
 hidden.normal.mvdz	49e18d5a3385b540cd688835daa2d35521379db7c3079fdedce5f1c2bb5b2293	470	usercmd records: then a suffix, 28 bytes at a payload end, players 40 and 200, grid ends, the word 0x3BB40001 (section 7.4)
 escapes.cut.mvdz	d5b2a33c09feada00cfc69abdb0a3177f0fece11f22a4fcfbc993bb549453469	7128	escapes coded as three parts, the second stored: other cuts than the encoder's
-claims.mvdz	aa06f3fca58ac614172aaca8ef682f12760f51d3971606d9ebafb2d561441c2c	8325	commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)
-hostile-size.mvdz	error: corrupt: demo size or checksum	-	a claimed size of 2^64 - 1
-hostile-crc.mvdz	error: corrupt: demo size or checksum	-	one bit of the demo CRC flipped
-hostile-repeated.mvdz	error: corrupt: demo size or checksum	-	the segment twice
-hostile-missing.mvdz	error: corrupt: demo size or checksum	-	the segment dropped
+claims.mvdz	aa06f3fca58ac614172aaca8ef682f12760f51d3971606d9ebafb2d561441c2c	8325	commands with a wrong segment duration and SHA-256: not checked (section 8)
+hostile-crc.mvdz	error: corrupt: demo checksum	-	one bit of the demo CRC flipped
+hostile-repeated.mvdz	error: corrupt: demo checksum	-	the segment twice
+hostile-missing.mvdz	error: corrupt: demo checksum	-	the segment dropped
 hostile-range-trailing.mvdz	error: corrupt: range end	-	an extra range byte
 hostile-range-short.mvdz	error: corrupt: range input	-	the last range byte dropped
 hostile-state.mvdz	error: corrupt: range state	-	only three bytes of the initial state
@@ -58,9 +57,9 @@ hostile-range-max.mvdz	error: corrupt: range bits	-	u32 at 25 set to 4294967295
 hostile-cut-0.mvdz	error: corrupt: truncated header	-	first 5 bytes
 hostile-cut-1.mvdz	error: corrupt: incomplete file	-	first 8 bytes
 hostile-cut-2.mvdz	error: corrupt: incomplete file	-	first 11 bytes
-hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 737 bytes
+hostile-cut-3.mvdz	error: corrupt: incomplete file	-	first 721 bytes
 hostile-trailing.mvdz	error: corrupt: trailing bytes	-	one byte after the trailer
-hostile-swapped.mvdz	error: corrupt: demo size or checksum	-	the width-switch demo with its first two segments exchanged
+hostile-swapped.mvdz	error: corrupt: demo checksum	-	the width-switch demo with its first two segments exchanged
 hostile-byte.mvdz	error: corrupt: byte	-	commands demo, byte 1420 set to 124
 hostile-command.mvdz	error: corrupt: command	-	commands demo, byte 26 set to 3
 hostile-duplicate-symbol.mvdz	error: corrupt: duplicate symbol	-	commands demo, byte 25 set to 1

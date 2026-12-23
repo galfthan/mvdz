@@ -258,7 +258,7 @@ fn segments_are_capped() -> anyhow::Result<()> {
         let count = file_segments.len();
         assert!(count >= segments, "{what}: {count} segments");
         for segment in &file_segments {
-            let header = parse_segment_header(&segment[..SEGMENT_FIELDS_SIZE])?;
+            let header = parse_segment_header(segment.len() - SEGMENT_FIELDS_SIZE, segment)?;
             assert!(
                 header.raw_len() as usize <= max_segment,
                 "{what}: a segment over the largest length"
