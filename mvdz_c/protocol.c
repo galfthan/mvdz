@@ -1,116 +1,73 @@
-enum {
-    PROTOCOL_VERSION = 28,
-    PROTOCOL_VERSION_FTE = 0x58455446,   /* "FTEX" */
-    PROTOCOL_VERSION_MVD_1 = 0x3144564D, /* "MVD1" */
+/* Only the frame envelope and a width hint from a leading server data, FORMAT.md 3.1. */
 
-    FTE_PEXT_TRANS = 1 << 3,
-    FTE_PEXT_FLOAT_COORDS = 1 << 15,
-    FTE_PEXT_COLOR_MOD = 1 << 19,
-    MVD_PEXT_1_FLOAT_COORDS = 1 << 0,
-
-    DEM_READ = 1,
-    DEM_SET = 2,
-    DEM_MULTIPLE = 3,
-    DEM_SINGLE = 4,
-    DEM_STATS = 5,
-    DEM_ALL = 6,
-
-    SVC_UPDATE_STAT = 3,
-    SVC_SOUND = 6,
-    SVC_PRINT = 8,
-    SVC_STUFF_TEXT = 9,
-    SVC_SERVER_DATA = 11,
-    SVC_UPDATE_FRAGS = 14,
-    SVC_DAMAGE = 19,
-    SVC_TEMP_ENTITY = 23,
-    SVC_UPDATE_PING = 36,
-    SVC_UPDATE_STAT_LONG = 38,
-    SVC_PLAYER_INFO = 42,
-    SVC_NAILS = 43,
-    SVC_PACKET_ENTITIES = 47,
-    SVC_DELTA_PACKET_ENTITIES = 48,
-    SVC_SET_INFO = 51,
-    SVC_NAILS_2 = 54,
-
-    SND_ATTENUATION = 1 << 14,
-    SND_VOLUME = 1 << 15,
-
-    TE_GUNSHOT = 2,
-    TE_LIGHTNING_1 = 5,
-    TE_LIGHTNING_2 = 6,
-    TE_LIGHTNING_3 = 9,
-    TE_BLOOD = 12,
-
-    /* Bits of the entity word and its U_MORE_BITS byte. */
-    U_ANGLE_1 = 1 << 0,
-    U_ANGLE_3 = 1 << 1,
-    U_MODEL = 1 << 2,
-    U_COLOR_MAP = 1 << 3,
-    U_SKIN = 1 << 4,
-    U_EFFECTS = 1 << 5,
-    U_FTE_EVEN_MORE = 1 << 7,
-    U_ORIGIN_1 = 1 << 9,
-    U_ORIGIN_2 = 1 << 10,
-    U_ORIGIN_3 = 1 << 11,
-    U_ANGLE_2 = 1 << 12,
-    U_FRAME = 1 << 13,
-    U_MORE_BITS = 1 << 15,
-
-    /* Bits of the FTE extension bytes. */
-    U_FTE_SCALE = 1 << 0,
-    U_FTE_TRANS = 1 << 1,
-    U_FTE_FATNESS = 1 << 2,
-    U_FTE_MODEL_DBL = 1 << 3,
-    U_FTE_ENTITY_DBL = 1 << 5,
-    U_FTE_ENTITY_DBL_2 = 1 << 6,
-    U_FTE_YET_MORE = 1 << 7,
-    U_FTE_COLOR_MOD = 1 << 10,
-
-    DF_ORIGIN = 1 << 0,
-    DF_ANGLES = 1 << 3,
-    DF_EFFECTS = 1 << 6,
-    DF_SKIN_NUM = 1 << 7,
-    DF_DEAD = 1 << 8,
-    DF_GIB = 1 << 9,
-    DF_WEAPON_FRAME = 1 << 10,
-    DF_MODEL = 1 << 11
-};
-
-static const uint32_t entity_origin_bits[3] = {U_ORIGIN_1, U_ORIGIN_2, U_ORIGIN_3};
-static const uint32_t entity_angle_bits[3] = {U_ANGLE_1, U_ANGLE_2, U_ANGLE_3};
-
-/* protocol_state is the protocol extension state, FORMAT.md 4.1. */
-typedef struct protocol_state {
-    uint32_t fte;
-    uint32_t mvd_1;
-} protocol_state;
-
-static bool has_fte_float_coords(const protocol_state *protocol) {
-    return (protocol->fte & FTE_PEXT_FLOAT_COORDS) != 0;
+/* The length of the frame at the start of source; false for no frame. */
+static bool frame_len(const uint8_t *source, size_t source_len, size_t *len) {
+    if (source_len < 2) {
+        return false;
+    }
+    size_t offset = 2;
+    switch (source[1] & 7) {
+    case DEM_SET:
+        *len = 10;
+        return source_len >= 10;
+    case DEM_MULTIPLE:
+        offset = 6;
+        break;
+    case 1:
+    case 4:
+    case 5:
+    case 6:
+        break;
+    default:
+        return false;
+    }
+    if (source_len < offset + 4) {
+        return false;
+    }
+    uint32_t payload_len = le_uint32(source + offset);
+    if (payload_len > source_len - offset - 4) {
+        return false;
+    }
+    *len = offset + 4 + payload_len;
+    return true;
 }
 
-static bool has_float_coords(const protocol_state *protocol) {
-    return has_fte_float_coords(protocol) || (protocol->mvd_1 & MVD_PEXT_1_FLOAT_COORDS) != 0;
-}
-
-/* A server data starts a match: an extension it does not announce is off. */
-static void observe_server_data(protocol_state *protocol, const uint8_t *body, uint32_t body_len) {
-    protocol->fte = 0;
-    protocol->mvd_1 = 0;
-    byte_cursor fields = {body, body_len, 0, false};
-    for (;;) {
-        uint32_t version = read_uint32(&fields);
-        if (fields.is_short || version == PROTOCOL_VERSION) {
-            return;
+/* The mode a frame announces; false for none. */
+static bool frame_mode(const uint8_t *frame, size_t len, uint8_t *mode) {
+    enum {
+        SVC_SERVER_DATA = 11,
+        PROTOCOL_VERSION = 28,
+        SERVER_DATA_OFFSET = 7,
+        FTE_FLOAT_COORDS = 1 << 15,
+        MVD1_FLOAT_COORDS = 1 << 0
+    };
+    static const uint32_t fte_extensions = 'F' | 'T' << 8 | 'E' << 16 | (uint32_t)'X' << 24;
+    static const uint32_t mvd1_extensions = 'M' | 'V' << 8 | 'D' << 16 | (uint32_t)'1' << 24;
+    uint8_t frame_type = frame[1] & 7;
+    bool is_server_data = len >= SERVER_DATA_OFFSET && frame[6] == SVC_SERVER_DATA &&
+                          (frame_type == 6 || frame_type == 1);
+    if (!is_server_data) {
+        return false;
+    }
+    uint8_t announced = 0;
+    for (size_t position = SERVER_DATA_OFFSET;; position += 8) {
+        if (len - position < 4) {
+            return false;
         }
-        uint32_t extensions = read_uint32(&fields);
-        if (fields.is_short) {
-            return;
+        uint32_t version = le_uint32(frame + position);
+        if (version == PROTOCOL_VERSION) {
+            *mode = announced;
+            return true;
         }
-        if (version == PROTOCOL_VERSION_FTE) {
-            protocol->fte = extensions;
-        } else if (version == PROTOCOL_VERSION_MVD_1) {
-            protocol->mvd_1 = extensions;
+        if (len - position < 8) {
+            return false;
+        }
+        uint32_t flags = le_uint32(frame + position + 4);
+        if (version == fte_extensions && (flags & FTE_FLOAT_COORDS) != 0) {
+            announced = 2;
+        }
+        if (version == mvd1_extensions && (flags & MVD1_FLOAT_COORDS) != 0 && announced < 1) {
+            announced = 1;
         }
     }
 }

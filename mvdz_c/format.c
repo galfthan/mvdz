@@ -1,40 +1,47 @@
 enum {
-    FORMAT_VERSION = 3,
-    HEADER_SIZE = 60,
-    SHA256_SIZE = 32,
-
-    MAX_RAW_LEN = 1 << 20,
-    MAX_CODED_LEN = 1 << 21,
-    MAX_MODELS_LEN = 1 << 22,
-    /* Of the models before they are coded, the meta model included. */
-    MAX_MODELS_RAW_LEN = 1 << 22
+    FORMAT_VERSION = 1,
+    HEADER_SIZE = 8,
+    TRAILER_SIZE = 56,
+    LEN_FIELD_SIZE = 4,
+    /* raw_len, duration_ms and crc32, after the coded length. */
+    SEGMENT_FIELDS_SIZE = 4 + 4 + 4,
+    MAX_RAW_LEN = 1 << 18,
+    SHA256_SIZE = 32
 };
 
-/* mvdz_header describes the original demo. */
-typedef struct mvdz_header {
-    uint64_t size;
-    uint64_t duration_ms;
-    uint32_t crc32;
-    uint8_t sha256[SHA256_SIZE]; /* a claim of the encoder: not checked by decoding */
-} mvdz_header;
-
-/* FORMAT.md 2.1 */
-static mvdz_error parse_header(const uint8_t *block, size_t block_len, mvdz_header *header) {
-    static const char magic[4] = {'M', 'V', 'D', 'Z'};
-    if (block_len < sizeof magic || memcmp(block, magic, sizeof magic) != 0) {
+/* FORMAT.md 2: header_len bytes were read, fewer than HEADER_SIZE at the end of the file. */
+static mvdz_error check_header(const uint8_t *header, size_t header_len) {
+    static const uint8_t expected[HEADER_SIZE] = {'M', 'V', 'D', 'Z', FORMAT_VERSION, 0, 0, 0};
+    if (header_len < 4 || memcmp(header, expected, 4) != 0) {
         mvdz_error error = {MVDZ_NOT_MVDZ, "not an MVDZ file"};
         return error;
     }
-    if (block_len >= 8 && le_uint32(block + 4) != FORMAT_VERSION) {
+    if (header_len < HEADER_SIZE) {
+        return corrupt("truncated header");
+    }
+    if (memcmp(header, expected, HEADER_SIZE) != 0) {
         mvdz_error error = {MVDZ_UNSUPPORTED_VERSION, "unsupported MVDZ version"};
         return error;
     }
-    if (block_len < HEADER_SIZE) {
-        return corrupt("truncated header");
+    return ok();
+}
+
+/* Reads until buffer holds len bytes or the input ends; *count is the bytes read. */
+static mvdz_error read_full(mvdz_read read, void *context, uint8_t *buffer, size_t len,
+                            size_t *count) {
+    *count = 0;
+    while (*count < len) {
+        ptrdiff_t read_len = read(context, buffer + *count, len - *count);
+        if (read_len < 0) {
+            return read_failed("the read callback failed");
+        }
+        if ((size_t)read_len > len - *count) {
+            return read_failed("the read callback returned more than asked");
+        }
+        if (read_len == 0) {
+            break;
+        }
+        *count += (size_t)read_len;
     }
-    header->size = le_uint64(block + 8);
-    header->duration_ms = le_uint64(block + 16);
-    header->crc32 = le_uint32(block + 24);
-    memcpy(header->sha256, block + 28, SHA256_SIZE);
     return ok();
 }

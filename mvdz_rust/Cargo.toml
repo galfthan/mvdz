@@ -3,7 +3,7 @@ members = ["mvdz", "mvdz_cli"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0-rc.4"
+version = "1.0.0-rc.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -50,11 +50,11 @@ redundant_pub_crate = "allow"
 too_many_lines = "allow"
 
 # Narrowing casts are bounded, not lossy: positions and lengths by the
-# 1 MiB segment and 16 MiB models caps, small values by a clamp or range
+# 256 KiB segment cap, small values by a clamp or range
 # just before. Only the entropy coders drop high bits, on purpose.
 cast_possible_truncation = "allow"
 
-# Forced inlining in the hot loops (walker, rANS, numeric fields) was
+# Forced inlining in the hot loops (walker, range coder, numeric fields) was
 # benchmarked
 inline_always = "allow"
 

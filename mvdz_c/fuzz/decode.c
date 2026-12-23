@@ -21,7 +21,7 @@ typedef struct bytes_input {
     size_t position;
 } bytes_input;
 
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     bytes_input *input = context;
     size_t unread = input->len - input->position;
     size_t count = len < unread ? len : unread;
@@ -29,7 +29,7 @@ static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
         memcpy(buffer, input->data + input->position, count);
     }
     input->position += count;
-    return count;
+    return (ptrdiff_t)count;
 }
 
 static bool digest_segment(void *context, const uint8_t *segment, size_t segment_len) {
@@ -42,14 +42,12 @@ static bool digest_segment(void *context, const uint8_t *segment, size_t segment
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *file, size_t file_len) {
-    enum { MAX_MEMORY = 1 << 30 };
     demo_digest first = {0, FNV_OFFSET_BASIS};
     bytes_input input = {file, file_len, 0};
-    mvdz_error error = mvdz_decode(read_bytes_from, &input, digest_segment, &first, MAX_MEMORY);
+    mvdz_error error = mvdz_decode(read_bytes_from, &input, digest_segment, &first);
     demo_digest second = {0, FNV_OFFSET_BASIS};
     bytes_input again = {file, file_len, 0};
-    mvdz_error second_error =
-        mvdz_decode(read_bytes_from, &again, digest_segment, &second, MAX_MEMORY);
+    mvdz_error second_error = mvdz_decode(read_bytes_from, &again, digest_segment, &second);
     bool is_same =
         error.kind == second_error.kind && first.size == second.size && first.hash == second.hash;
     if (!is_same) {

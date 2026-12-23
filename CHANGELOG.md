@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.0.0-rc.5
+
+**Format change: a new, minimal format.** Files of earlier release candidates
+are refused (version 1 is reused: rc formats are not numbered), and this
+version's files are refused by them. FORMAT.md is rewritten (560 lines, from
+1,424).
+
+* One adaptive range coder per segment replaces the rANS streams, the file
+  models, the stream tables and LZ77. Every byte symbol uses one rule: its
+  context row, the field's fallback row, then eight bits. Plain bytes take
+  their row from the two plain bytes before them; entity bits from the
+  previous bits of the same low byte.
+* One pass over the input: segments of whole frames, at most 256 KiB, cut
+  where the coordinate width changes; unframed bytes are stored. Every
+  segment is decoded and compared before it is written. A command whose
+  layout does not fit its payload starts the payload's plain suffix, so a
+  walk over whole frames never fails.
+* An 8-byte header and a 56-byte trailer (size, duration, CRC-32,
+  SHA-256) replace the 60-byte header; a CRC-32 per segment and one over
+  the whole demo. `Trailer::read` (Rust) and `ReadTrailer` (Go) read the
+  trailer from a seekable file.
+* No memory setting: Rust `max_memory` and `-M`, Go `MaxMemory` are gone.
+  Each thread holds one segment in flight. Rust `DemoTooLarge` and Go
+  `ErrDemoTooLarge` are gone. The CLI refuses an output that is its input.
+* `mvdz verify` (Rust CLI) and `mvdz::verify`: decode without output and also
+  check the trailer's duration and SHA-256, which decoding leaves unchecked.
+* C: an encoder, `mvdz_encode`, next to `mvdz_decode`: one thread, the same
+  files as Rust and Go. `mvdz_decode` has no `max_memory` parameter; memory
+  is bounded by the format. The read callback returns a `ptrdiff_t`: short
+  counts are read again, a negative count is `MVDZ_IO`.
+* Go: `Encoder.Encode` takes an `io.Reader`; `ErrNotMVD`, `ErrInputChanged` and
+  `ErrMemoryLimit` are gone, any input is encoded. `Trailer.DurationMs` (the
+  value the file holds) replaces `Trailer.Duration`, which saturated.
+* The trailer duration is the sum of the segment durations modulo 2^64.
+* The 44 sample demos compress to 0.210 of raw (35,882,920 bytes from
+  170,678,286), 12.2 % more than the previous format, for a specification of 560
+  lines instead of 1,507. BENCHMARKS.md is measured for this format.
+
 ## 1.0.0-rc.4
 
 Segmented files at the normal level share one set of rANS models (`-s 256K`

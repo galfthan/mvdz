@@ -14,9 +14,9 @@ fuzz_target!(|bytes: &[u8]| {
     if bytes.len() < 2 {
         return;
     }
-    let threads = 1 + (bytes[0] as usize >> 2) % 3;
+    let threads = 1 + (bytes[0] >> 2) % 3;
     let demo = mgen::demo(&bytes[1..]);
-    let file = mvdz::fuzz::encode_any(&demo, threads).expect("compress");
+    let file = mvdz::fuzz::encode(&demo, threads).expect("compress");
     assert_round_trip(&file, &demo, "one-shot");
     assert!(mvdz::fuzz::decode(&file, 3).unwrap() == demo);
 });

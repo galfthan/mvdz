@@ -2,38 +2,20 @@ package mvdz
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
-	"math"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// The vectors the manifest says are a demo compressed plainly, and whether
-// the demo passes the input check. An encoder reproduces them byte for byte.
-var compressedVectors = map[string]bool{
-	"duel.normal.mvdz":             true,
-	"duel-truncated.normal.mvdz":   true,
-	"float-mvd1.normal.mvdz":       true,
-	"float-fte.normal.mvdz":        true,
-	"escapes.normal.mvdz":          true,
-	"demoinfo-multi.normal.mvdz":   true,
-	"random.normal.mvdz":           false,
-	"empty.normal.mvdz":            false,
-	"usercmd.normal.mvdz":          true,
-	"usercmd.normal.segments.mvdz": true,
-	"commands.normal.mvdz":         true,
-	"protocol-change.normal.mvdz":  true,
-	"two-matches.normal.mvdz":      true,
-	"width-switch.normal.mvdz":     true,
-	"truncated-match.normal.mvdz":  true,
-	"oversized-frame.normal.mvdz":  true,
-	"entity-words.normal.mvdz":     true,
-}
-
+// The encoder reproduces every vector it wrote, however the input is read.
 func TestEncodeVectors(test *testing.T) {
 	for _, vector := range readVectors(test) {
 		if !vector.isValid {
@@ -44,7 +26,7 @@ func TestEncodeVectors(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			file, err := encodeAny(demo)
+			file, err := encode(demo)
 			if err != nil {
 				test.Fatal(err)
 			}
@@ -52,144 +34,62 @@ func TestEncodeVectors(test *testing.T) {
 			if err != nil || !bytes.Equal(decoded, demo) {
 				test.Fatalf("round trip: %v", err)
 			}
-			// FORMAT.md 8 rule 8: the same file however the input is read
-			// and whatever the memory limit
 			var streamed bytes.Buffer
-			encoder := Encoder{MaxMemory: 1, isInputUnchecked: true}
-			err = encoder.Encode(&streamed, &smallReadSeeker{bytes.NewReader(demo)})
+			err = Encoder{}.Encode(&streamed, &smallReads{demo})
 			if err != nil || !bytes.Equal(streamed.Bytes(), file) {
-				test.Errorf("in small reads, a segment at a time: %v", err)
+				test.Errorf("in small reads: %v", err)
 			}
-
-			isDemo, isCompressed := compressedVectors[vector.name]
-			if !isCompressed {
-				return
-			}
-			checked, err := encode(demo)
-			if isDemo && (err != nil || !bytes.Equal(checked, file)) {
-				test.Errorf("Encode: %v", err)
-			}
-			if !isDemo && !errors.Is(err, ErrNotMVD) {
-				test.Errorf("Encode: got %v, want %v", err, ErrNotMVD)
-			}
-			if !bytes.Equal(file, vector.file) {
+			isEncoderOutput := strings.Contains(vector.name, ".normal.")
+			if isEncoderOutput && !bytes.Equal(file, vector.file) {
 				test.Errorf("%d bytes, not the %d of the vector", len(file), len(vector.file))
 			}
 		})
 	}
 }
 
-// A segment that does not decode to its input is refused, FORMAT.md 8 rule 7:
-// here the decoder has no models.
-func TestEncodeSelfCheck(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "float-mvd1.normal.mvdz"))
-	if err != nil {
-		test.Fatal(err)
-	}
-	demo, err := decode(file)
-	if err != nil {
-		test.Fatal(err)
-	}
-	_, models, plans, err := Encoder{}.firstPass(bytes.NewReader(demo))
-	if err != nil {
-		test.Fatal(err)
-	}
-	segment := demo[:plans[0].len]
-	modelsBody, _, err := modelsBlock(models)
-	if err != nil {
-		test.Fatal(err)
-	}
-	decoderModels, err := readModelsBlock(modelsBody, math.MaxInt64)
-	if err != nil {
-		test.Fatal(err)
-	}
-	if _, err := encodeSegment(segment, plans[0], models, decoderModels); err != nil {
-		test.Errorf("with the models: %v", err)
-	}
-	_, err = encodeSegment(segment, plans[0], models, new(ransModels))
-	if !errors.Is(err, ErrInternal) {
-		test.Errorf("without the models: got %v, want %v", err, ErrInternal)
-	}
-}
-
-// Every segment starts in the protocol the one before it ends in, whatever
-// the batches of the first pass.
-func TestFirstPassProtocols(test *testing.T) {
-	demos := map[string][]byte{}
-	for _, vector := range readVectors(test) {
-		if !vector.isValid {
-			continue
-		}
-		demo, err := decode(vector.file)
+// FORMAT.md 5.3: a body that does not fit its payload is a suffix, here a
+// player info cut short.
+func TestShortBodiesAreSuffixes(test *testing.T) {
+	good := bytes.Repeat([]byte{0, demSet, 0, 0, 0, 0, 0, 0, 0, 0}, 20)
+	bad := []byte{0, 6, 2, 0, 0, 0, svcPlayerInfo, 0}
+	for _, parts := range [][][]byte{{good, bad, good}, {bad, good}, {good, bad, bad, bad, good}} {
+		demo := bytes.Join(parts, nil)
+		file, err := encode(demo)
 		if err != nil {
 			test.Fatal(err)
 		}
-		demos[vector.name] = demo
-	}
-	hasChangeInBatch := false
-	for name, demo := range demos {
-		_, _, plans, err := Encoder{isInputUnchecked: true}.firstPass(bytes.NewReader(demo))
-		if err != nil {
-			test.Fatal(err)
+		position := headerSize
+		codedLen := int(binary.LittleEndian.Uint32(file[position:]))
+		rawLen := int(binary.LittleEndian.Uint32(file[position+4:]))
+		isTrailerNext := binary.LittleEndian.Uint32(file[position+lenFieldSize+segmentFieldsSize+codedLen:]) == 0
+		if rawLen != len(demo) || codedLen == rawLen || !isTrailerNext {
+			test.Errorf("not one coded segment: %x", file)
 		}
-		var protocol protocolState
-		rest := demo
-		for index, plan := range plans {
-			if plan.startProtocol != protocol {
-				test.Errorf("%s: segment %d starts in %v, want %v", name, index, plan.startProtocol, protocol)
-			}
-			if index >= 2 && protocol != plans[index-1].startProtocol {
-				hasChangeInBatch = true
-			}
-			protocol = newFirstPassWalk(rest[:plan.len], protocol).endProtocol
-			rest = rest[plan.len:]
-		}
-		if len(rest) != 0 {
-			test.Errorf("%s: the segments leave %d bytes", name, len(rest))
+		if decoded, err := decode(file); err != nil || !bytes.Equal(decoded, demo) {
+			test.Errorf("does not decode: %v", err)
 		}
 	}
-	if !hasChangeInBatch {
-		test.Error("no demo changes protocol after its second segment")
+}
+
+// An input that fails cannot leave a valid file.
+func TestEncodeInputError(test *testing.T) {
+	failure := errors.New("read failure")
+	input := io.MultiReader(bytes.NewReader(make([]byte, 1000)), &failingReader{failure})
+	var file bytes.Buffer
+	if err := (Encoder{}).Encode(&file, input); !errors.Is(err, failure) {
+		test.Errorf("got %v, want %v", err, failure)
+	}
+	if _, err := decode(file.Bytes()); err == nil {
+		test.Error("the partial file decodes")
 	}
 }
 
-// The second pass refuses bytes the first pass did not read.
-func TestEncodeInputChanged(test *testing.T) {
-	file, err := os.ReadFile(filepath.Join(vectorsDirectory, "duel.normal.mvdz"))
-	if err != nil {
-		test.Fatal(err)
-	}
-	demo, err := decode(file)
-	if err != nil {
-		test.Fatal(err)
-	}
-	changed := bytes.Clone(demo)
-	changed[len(changed)/2] ^= 1
-	input := &changingInput{Reader: bytes.NewReader(demo), afterSeek: changed}
-	err = Encoder{}.Encode(io.Discard, input)
-	if !errors.Is(err, ErrInputChanged) {
-		test.Errorf("got %v, want %v", err, ErrInputChanged)
-	}
+type failingReader struct {
+	err error
 }
 
-// changingInput serves other bytes once it is rewound.
-type changingInput struct {
-	*bytes.Reader
-	afterSeek []byte
-}
-
-func (input *changingInput) Seek(offset int64, whence int) (int64, error) {
-	input.Reader = bytes.NewReader(input.afterSeek)
-	return input.Reader.Seek(offset, whence)
-}
-
-// smallReadSeeker delivers a demo at most 1000 bytes per Read.
-type smallReadSeeker struct {
-	*bytes.Reader
-}
-
-func (reads *smallReadSeeker) Read(buffer []byte) (int, error) {
-	return reads.Reader.Read(buffer[:min(len(buffer), 1000)])
+func (reader *failingReader) Read([]byte) (int, error) {
+	return 0, reader.err
 }
 
 // With MVDZ_TEST_DATA=<directory>, every *.mvd in its sample directory round-trips.
@@ -247,21 +147,26 @@ func BenchmarkDecode(bench *testing.B) {
 }
 
 // With MVDZ_REFERENCE_CLI=<path>, the reference tool and this package read
-// each other's files, and write the same file for the same demo.
+// each other's files, and write the same file for the same demo, also for
+// damaged demos. With MVDZ_C_BENCH=<path to mvdz_bench>, so does the C library.
 func TestEncodeAgainstReference(test *testing.T) {
 	reference := os.Getenv("MVDZ_REFERENCE_CLI")
 	if reference == "" {
 		test.Skip("MVDZ_REFERENCE_CLI is not set")
 	}
+	cBench := os.Getenv("MVDZ_C_BENCH")
 	demos := map[string][]byte{}
 	for _, vector := range readVectors(test) {
-		if compressedVectors[vector.name] {
+		if vector.isValid && strings.Contains(vector.name, ".normal.") {
 			demo, err := decode(vector.file)
 			if err != nil {
 				test.Fatal(err)
 			}
 			demos[vector.name] = demo
 		}
+	}
+	for name, demo := range damagedDemos(demos) {
+		demos[name] = demo
 	}
 	for _, path := range testDemos(test, false) {
 		demo, err := os.ReadFile(path)
@@ -310,9 +215,50 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if !bytes.Equal(file, referenceFile) {
 				test.Errorf("this encoder's file differs from the reference's")
 			}
+			if cBench != "" {
+				output, err := exec.Command(cBench, "compress", demoPath, filePath).CombinedOutput()
+				cFile, readErr := os.ReadFile(filePath)
+				if err != nil || readErr != nil || !bytes.Equal(cFile, file) {
+					test.Errorf("the C file differs: %v %v: %s", err, readErr, output)
+				}
+			}
 			test.Logf("%d bytes: this encoder %d, the reference %d", len(demo), len(file), len(referenceFile))
 		})
 	}
+}
+
+// damagedDemos are demos the encoders must cut and code alike: the
+// vector demos of at most 300 kB cut, flipped and spliced at fixed random
+// places, and runs of frames that announce modes or carry bodies cut short.
+func damagedDemos(demos map[string][]byte) map[string][]byte {
+	random := rand.New(rand.NewPCG(1, 2))
+	damaged := map[string][]byte{}
+	for name, demo := range demos {
+		if len(demo) < 100 || len(demo) > 300_000 {
+			continue
+		}
+		damaged[name+" cut"] = demo[:random.IntN(len(demo))]
+		flipped := bytes.Clone(demo)
+		for range 20 {
+			flipped[random.IntN(len(flipped))] ^= byte(1 << random.IntN(8))
+		}
+		damaged[name+" flipped"] = flipped
+		noise := make([]byte, 50)
+		for index := range noise {
+			noise[index] = byte(random.Uint32())
+		}
+		at := random.IntN(len(demo))
+		damaged[name+" spliced"] = slices.Concat(demo[:at], noise, demo[at:])
+	}
+	shortPlayerInfo := []byte{0, 1, 2, 0, 0, 0, svcPlayerInfo, 0}
+	serverData := func(extension []byte) []byte {
+		payload := slices.Concat([]byte{11}, extension, []byte{28, 0, 0, 0})
+		return slices.Concat([]byte{0, 1}, binary.LittleEndian.AppendUint32(nil, uint32(len(payload))), payload)
+	}
+	fteFloat := slices.Concat([]byte("FTEX"), binary.LittleEndian.AppendUint32(nil, 1<<15))
+	damaged["short bodies"] = bytes.Repeat(shortPlayerInfo, 3000)
+	damaged["mode flips"] = bytes.Repeat(slices.Concat(serverData(nil), serverData(fteFloat)), 500)
+	return damaged
 }
 
 func testDemos(test testing.TB, isRequired bool) []string {
@@ -332,8 +278,7 @@ func testDemos(test testing.TB, isRequired bool) []string {
 	return paths
 }
 
-// Any bytes round-trip through the encoder without its input check, and
-// Encode either refuses them or writes the same file.
+// Any bytes round-trip.
 func FuzzEncode(fuzzer *testing.F) {
 	for _, vector := range readVectors(fuzzer) {
 		if !vector.isValid {
@@ -348,18 +293,13 @@ func FuzzEncode(fuzzer *testing.F) {
 		}
 	}
 	fuzzer.Fuzz(func(test *testing.T, demo []byte) {
-		file, err := encodeAny(demo)
+		file, err := encode(demo)
 		if err != nil {
 			test.Fatal(err)
 		}
 		decoded, err := decode(file)
 		if err != nil || !bytes.Equal(decoded, demo) {
 			test.Fatalf("round trip: %v", err)
-		}
-		checked, err := encode(demo)
-		isSame := err == nil && bytes.Equal(checked, file)
-		if !isSame && !errors.Is(err, ErrNotMVD) {
-			test.Fatalf("Encode: %v", err)
 		}
 	})
 }

@@ -1,7 +1,8 @@
 # Benchmarks
 
-mvdz (format version 3) against rc.4 (`master`, format version 1) and general-purpose
-compressors, with the Rust tool; then the Rust, Go and C implementations side by side.
+mvdz at commit 63a332b (FORMAT.md of 560 lines) against general-purpose compressors,
+with the Rust tool; then the Rust, Go and C implementations side by side; then earlier
+formats.
 
 - Ratio: compressed size / raw `.mvd` size.
 - Speed: MB/s of raw demo, MB = 10^6 bytes.
@@ -11,179 +12,157 @@ compressors, with the Rust tool; then the Rust, Go and C implementations side by
 
 | | |
 |---|---|
-| CPU | AMD Ryzen 5 5600X, 6 cores, 12 threads |
-| Memory | 62 GB |
+| CPU | Intel Xeon (Skylake), shared virtual machine, 4 vCPUs |
+| Memory | 7.6 GB |
 | OS | Linux 7.0 |
-| Build | Rust 1.100, `cargo build --release`, baseline `x86-64`; Go 1.27; C: gcc 13.3 `-O2` |
-| Pinning | four physical cores, `taskset -c 2,3,4,5` |
-| Date | 2026-11-24 |
+| Build | Rust 1.100, `cargo build --release`, baseline `x86-64`; Go 1.27.4; C: gcc 15.2 `-O2` |
+| Pinning | none |
+| Date | 2026-12-23 |
 
-One process per file, files on tmpfs, the median of 5 rounds (3 for
-`scripts/bench_cli.sh`). An editor took about half a core during the runs (load 0.9 to
-1.7).
-
-rc.4 is `master` at 0bc8817, measured in the same session with the same feature set:
-normal level, `-s 256K` segments, the compress self-check, and `--trusted` (CRC checks
-only, as this version).
+One process per file, files on tmpfs. Every timed block ran alone, after the 1-minute
+load average had dropped below 0.5, and 3 times; tables give the median. Peak memory is
+the largest of all runs. Not measured: other hardware, 32-bit targets, other compilers.
 
 ## Data
 
-The archive: 50,951 demos from QuakeWorld servers, about 2000 to 2026, 72.0 GB as gzip,
-about 112 GB raw.
+44 demos, 170.7 MB raw, 25.5 kB to 35.5 MB (median 1.9 MB): all 8 of sample8, 11 more
+of sample40 and 25 demos that are in no list here. The set is the development sample of
+this format; it cannot be fetched as a whole. The lists of the published samples are in
+[`benchmarks/samples/`](benchmarks/samples); `scripts/fetch_samples.sh <set> <dir>`
+downloads a set and checks every SHA-256.
 
-| sample | demos | raw | used for |
-|---|---|---|---|
-| stratified | 379 | 969 MB | ratios; by era and size, weighted to the archive |
-| sample8 | 8 | 53.2 MB | speeds; 0.79 to 6.2 MB, and one of 35.5 MB with usercmd blocks |
-| sample40 | 32 | 200 MB | single demos by size |
-
-The lists are in [`benchmarks/samples/`](benchmarks/samples);
-`scripts/fetch_samples.sh <set> <dir>` downloads a set and checks every SHA-256.
+Two more sets, for the cases the format has special rules for: 4 demos that record
+player inputs (usercmd blocks, 144.3 MB) and 3 with float coordinates (7.6 MB). These
+files are not in the repository or in a sample list.
 
 ## Ratio
 
-The 379 stratified demos, weighted to the archive:
+The 44 demos:
 
-| format | size / raw |
-|---|---|
-| **mvdz** | **0.19** |
-| gzip -9 | 0.57 |
-| xz -9e | 0.43 |
-| zstd -19 | 0.51 |
-| the archive's gzip | 0.59 |
+| format | bytes | size / raw | per demo, min to max (median) |
+|---|---|---|---|
+| **mvdz** | **35,882,920** | **0.210** | 0.081 to 0.318 (0.241) |
+| gzip -9 | 100,116,849 | 0.587 | 0.266 to 0.708 (0.598) |
+| xz -9 | 74,729,732 | 0.438 | 0.158 to 0.567 (0.474) |
+| zstd -19 | 89,548,214 | 0.525 | 0.204 to 0.640 (0.546) |
 
-The whole archive would take about 23.6 GB as mvdz.
+Per demo, mvdz is 0.40 to 0.95 of the xz -9 size (median 0.51); the worst case is the
+smallest demo. The archive's own gzip files and `xz -9e` were not measured here.
 
-By year of the demo:
+Player inputs and float coordinates:
 
-| era | demos | mvdz | gzip -9 | xz -9e | zstd -19 |
+| set | demos | raw | mvdz | xz -9 | gzip -9 |
 |---|---|---|---|---|---|
-| up to 2006 | 127 | 0.27 | 0.61 | 0.51 | 0.55 |
-| 2007-2010 | 95 | 0.24 | 0.61 | 0.49 | 0.55 |
-| 2011-2020 | 49 | 0.25 | 0.62 | 0.51 | 0.57 |
-| 2021-2022 | 19 | 0.18 | 0.61 | 0.44 | 0.55 |
-| 2023-2024 | 43 | 0.18 | 0.60 | 0.43 | 0.54 |
-| 2025-2026 | 45 | 0.16 | 0.49 | 0.36 | 0.44 |
-
-Recent demos hold about 62 snapshots a second where older ones hold 20 to 27: a smaller
-time step is easier to predict.
-
-Demos that record player inputs (usercmd blocks; 10 demos of 36 MB): mvdz 0.11, gzip
-0.40.
+| usercmd blocks | 4 | 144.3 MB | 0.118 | 0.298 | 0.397 |
+| float coordinates | 3 | 7.6 MB | 0.416 | 0.615 | 0.720 |
 
 ## Speed
 
-sample8, decoding against general-purpose tools (`scripts/bench_cli.sh`; batch: 4
+Decoding against general-purpose tools (`scripts/bench_cli.sh`, median of 3; batch: 4
 processes at once, one thread each):
 
 | decoder | size / raw | 1 process | batch of 4 |
 |---|---|---|---|
-| mvdz, `-j 1` | 0.15 | 96.5 | 156.1 |
-| mvdz, `-j 4` | 0.15 | 236.8 | 258.2 |
-| gzip -9 | 0.47 | 193.5 | 316.8 |
-| xz -9 | 0.36 | 56.1 | 100.5 |
-| zstd -19 | 0.42 | 508.4 | 782.6 |
+| mvdz, `-j 1` | 0.210 | 22.9 | 88.9 |
+| mvdz, `-j 4` | 0.210 | 40.8 | 85.0 |
+| gzip -9 | 0.587 | 80.6 | 320.2 |
+| xz -9 | 0.438 | 29.3 | 117.8 |
+| zstd -19 | 0.525 | 104.6 | 369.1 |
 
-Single demos by size. The 199.5 MB file is the 32 demos of sample40 joined; the 2.0 MB
-figures include starting the process.
+The Rust tool, compress then decompress, one process per demo (`scripts/bench_tool.sh`):
 
-| | 2.0 MB | 14.2 MB | 199.5 MB |
-|---|---|---|---|
-| compress, `-j 1` | 29.5 | 33.5 | 35.7 |
-| compress, `-j 4` | 58.4 | 86.0 | 100.1 |
-| decompress, `-j 1` | 82.1 | 89.4 | 93.0 |
-| decompress, `-j 4` | 155.5 | 224.5 | 228.0 |
+| | seconds | MB/s |
+|---|---|---|
+| compress, `-j 1` | 14.24 | 12.0 |
+| compress, `-j 4` | 7.86 | 21.7 |
+| decompress, `-j 1` | 7.08 | 24.1 |
+| decompress, `-j 4` | 3.69 | 46.3 |
+
+Every segment is decoded and compared before it is written, so compression includes a
+decode. Small demos gain little from threads: a demo below 256 KiB is one segment.
 
 ## Memory
 
-The same three files:
+The largest peak of any of the 44 demos (the largest demo, 35.5 MB):
 
-| | 2.0 MB | 14.2 MB | 199.5 MB |
-|---|---|---|---|
-| compress, `-j 1` | 10.0 | 15.8 | 37.9 |
-| compress, `-j 4` | 14.2 | 21.2 | 45.6 |
-| decompress, `-j 1` | 4.8 | 6.8 | 15.9 |
-| decompress, `-j 4` | 6.7 | 8.9 | 18.9 |
+| | MiB |
+|---|---|
+| compress, `-j 1` | 6.4 |
+| compress, `-j 4` | 14.3 |
+| decompress, `-j 1` | 5.8 |
+| decompress, `-j 4` | 13.4 |
 
-The tool holds the models and the segments in flight, not the demo.
+The tool holds one segment of at most 256 KiB and its models per thread, not the demo.
 
-## Against rc.4
+## Threads
 
-Size: mvdz files are 1.4 % larger than rc.4's on the stratified sample (both 0.19 of
-raw).
-
-Speed on sample8:
-
-| | rc.4 | **mvdz** | change |
-|---|---|---|---|
-| compress, `-j 1` | 28.6 | **35.7** | +25 % |
-| compress, `-j 4` | 48.1 | **79.1** | +64 % |
-| decompress, `-j 1` | 91.0 | **96.7** | +6 % |
-| decompress, `-j 4` | 189.8 | **229.0** | +21 % |
-
-Memory on the 14.2 MB demo:
-
-| | rc.4 | **mvdz** | change |
-|---|---|---|---|
-| compress, `-j 1` | 93.5 | **15.6** | -83 % |
-| compress, `-j 4` | 103.2 | **21.1** | -80 % |
-| decompress, `-j 1` | 22.4 | **6.9** | -69 % |
-| decompress, `-j 4` | 24.2 | **9.1** | -62 % |
-
-Memory on the 199.5 MB file:
-
-| | rc.4 | **mvdz** | change |
-|---|---|---|---|
-| compress, `-j 1` | 1,225.9 | **37.5** | -97 % |
-| compress, `-j 4` | 1,236.8 | **46.5** | -96 % |
-| decompress, `-j 1` | 236.7 | **16.0** | -93 % |
-| decompress, `-j 4` | 238.9 | **19.0** | -92 % |
-
-rc.4's memory grows with the demo; mvdz holds the models and the segments in flight.
+A thread codes one segment at a time; a batch is one segment per thread. With 4
+threads compression takes 0.55 of the one-thread time and decompression 0.52, for about
+2.3 times the memory (the tables above).
 
 ## Implementations
 
-Rust (`mvdz`), Go (`Encoder`, `Reader`, file to file) and C (`mvdz_decode`, file
-to file, one thread). Speed on sample8; memory on the 14.2 MB
-demo. The Go and Rust encoders write the same bytes.
+Rust (`mvdz`), Go (`Encoder`, `Reader`, file to file through a small harness that is
+not in the repository) and C (`mvdz_bench`, file to file, one thread). The three
+encoders write the same bytes: identical files for the 44 demos, 19 more (12
+validation demos and the 7 above) and the test vectors.
 
-Speed:
-
-| | Rust | Go | C |
-|---|---|---|---|
-| compress, 1 thread | 36.1 | 19.9 | - |
-| compress, 4 threads | 77.7 | 44.4 | - |
-| decompress, 1 thread | 95.4 | 61.9 | 95.4 |
-| decompress, 4 threads | 211.9 | 138.2 | - |
-
-The C figure is from a later run, in which Rust did 98.6.
-
-Memory:
+The 44 demos, one process per demo (`scripts/bench_tool.sh`), seconds and MB/s:
 
 | | Rust | Go | C |
 |---|---|---|---|
-| compress, 1 thread | 15.8 | 27.2 | - |
-| compress, 4 threads | 20.4 | 40.9 | - |
-| decompress, 1 thread | 6.9 | 12.9 | 4.0 |
-| decompress, 4 threads | 9.1 | 19.0 | - |
+| compress, 1 thread | 14.24, 12.0 | 20.86, 8.2 | 17.62, 9.7 |
+| compress, 4 threads | 7.86, 21.7 | 9.35, 18.3 | - |
+| decompress, 1 thread | 7.08, 24.1 | 10.25, 16.7 | 8.33, 20.5 |
+| decompress, 4 threads | 3.69, 46.3 | 5.10, 33.5 | - |
+
+Peak memory, MiB:
+
+| | Rust | Go | C |
+|---|---|---|---|
+| compress, 1 thread | 6.4 | 11.5 | 3.8 |
+| compress, 4 threads | 14.3 | 26.5 | - |
+| decompress, 1 thread | 5.8 | 11.5 | 3.3 |
+| decompress, 4 threads | 13.4 | 25.9 | - |
+
+## Against earlier formats
+
+The 44 demos. rc.4 and master (d17dd1b) were measured earlier on the same machine and
+not rebuilt for this document; this format's row is measured as above.
+
+| | rc.4 | master | **this format** |
+|---|---|---|---|
+| FORMAT.md lines | 2,246 | 1,507 | **560** |
+| bytes, 44 demos | 31,817,279 | 31,972,879 | **35,882,920** |
+| compress MB/s, `-j 1` / `-j 4` | 8.0 / 10.0 | 10.5 / 15.7 | **12.0 / 21.7** |
+| decompress MB/s, `-j 1` / `-j 4` | 25.3 / 39.8 | 32.0 / 48.3 | **24.1 / 46.3** |
+| compress peak MiB, `-j 1` / `-j 4` | 227.9 / 237.1 | 15.5 / 22.1 | **6.4 / 14.3** |
+| decompress peak MiB, `-j 1` / `-j 4` | 44.6 / 46.3 | 7.2 / 9.4 | **5.8 / 13.4** |
+
+This format is larger: 12.2 % over master and 12.8 % over rc.4. It was accepted for a
+simpler format. The specification has 560 lines against 1,507. The three libraries
+have 5,532 lines without tests against 11,029 on master, about half, and the C library
+now encodes too. One thread decodes about as fast as rc.4 and slower than master.
 
 ## Reproducing
 
 ```
 scripts/fetch_samples.sh sample8 demos/sample8
-scripts/fetch_samples.sh stratified demos/stratified
-
-# decode speed against gzip, xz and zstd
 ls demos/sample8/*.mvd > demos/sample8.list
+cargo build --release --manifest-path mvdz_rust/Cargo.toml
+make -C mvdz_c mvdz_bench
+
+# ratio and decode speed against gzip, xz and zstd
 scripts/bench_cli.sh demos/cli-bench demos/sample8.list
 
-# the C decoder, on the files the run above compressed
-make -C mvdz_c mvdz_bench
-MVDZ=mvdz_c/mvdz_bench scripts/bench_cli.sh demos/cli-bench demos/sample8.list
+# compress and decompress speed and memory, Rust at 1 and 4 threads, then C
+scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_rust/target/release/mvdz -j 1
+scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_rust/target/release/mvdz -j 4
+scripts/bench_tool.sh demos/tool demos/sample8.list mvdz_c/mvdz_bench
 
-# library speeds with criterion
-MVDZ_BENCH_DEMOS=$PWD/demos/sample8 cargo bench --manifest-path mvdz_rust/Cargo.toml --bench codec
+# every check, including the trailer's duration and SHA-256
+mvdz_rust/target/release/mvdz verify demos/cli-bench/mvdz/*.mvdz
 
 # round trips of every demo
-cargo run --manifest-path mvdz_rust/Cargo.toml --release --example sweep -- demos/stratified/*.mvd
+cargo run --manifest-path mvdz_rust/Cargo.toml --release --example sweep -- demos/sample8/*.mvd
 ```

@@ -35,32 +35,33 @@ fn run(args: &[&Path]) -> anyhow::Result<std::process::Output> {
 }
 
 #[test]
-fn non_demos_are_refused() -> anyhow::Result<()> {
+fn non_demos_round_trip() -> anyhow::Result<()> {
     let dir = temp_dir("notdemo")?;
     let raw = demo("duel.normal.mvdz")?;
-    let tiff = b"II*\x00\x08\x00\x00\x00".repeat(200);
-    let cases: [(&str, Vec<u8>, &str); 4] = [
-        ("empty.mvd", Vec::new(), "not an MVD demo"),
-        (
-            "text.mvd",
-            b"# not a demo\njust some text\n".repeat(100),
-            "not an MVD demo",
-        ),
-        ("tiff.mvd", tiff, "not an MVD demo"),
-        ("duel.mvd.gz", gzip(&raw), "decompress it first"),
+    let cases = [
+        Vec::new(),
+        b"# not a demo\njust some text\n".repeat(100),
+        b"II*\x00\x08\x00\x00\x00".repeat(200),
+        gzip(&raw),
     ];
-    for (name, bytes, message) in &cases {
-        let (input, output) = (dir.join(name), dir.join(format!("{name}.mvdz")));
+    for bytes in &cases {
+        let input = dir.join("input");
+        let output = dir.join("output.mvdz");
+        let result = dir.join("result");
         std::fs::write(&input, bytes)?;
-        let outcome = run(&[Path::new("compress"), &input, &output])?;
-        let stderr = String::from_utf8_lossy(&outcome.stderr);
-        assert_eq!(outcome.status.code(), Some(1), "{name}: {outcome:?}");
-        assert!(stderr.contains(message), "{name}: {stderr}");
-        assert!(!output.exists(), "{name}: wrote an output");
+        assert!(
+            run(&[Path::new("compress"), Path::new("-f"), &input, &output])?
+                .status
+                .success()
+        );
+        assert!(
+            run(&[Path::new("decompress"), Path::new("-f"), &output, &result])?
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(&result)?, *bytes);
     }
-    let left: Vec<_> = std::fs::read_dir(&dir)?.collect();
-    assert_eq!(left.len(), cases.len(), "temporary files left");
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 
@@ -176,5 +177,63 @@ fn outputs_named_after_inputs() -> anyhow::Result<()> {
     assert!(String::from_utf8_lossy(&outcome.stderr).contains("is also the output of"));
     assert!(file_a.exists(), "the first of the two was written");
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Creating the output would truncate the input.
+#[test]
+fn output_equal_to_input_is_refused() -> anyhow::Result<()> {
+    let dir = temp_dir("same")?;
+    let input = dir.join("same.mvd");
+    let raw = demo("duel.normal.mvdz")?;
+    std::fs::write(&input, &raw)?;
+    let outcome = run(&[
+        Path::new("compress"),
+        Path::new("-f"),
+        Path::new("-o"),
+        &input,
+        &input,
+    ])?;
+    assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("is the input"));
+    assert_eq!(std::fs::read(&input)?, raw);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// `claims` has a wrong duration and SHA-256: decompress accepts it, verify does not.
+#[test]
+fn verify_checks_the_claims() -> anyhow::Result<()> {
+    let dir = temp_dir("verify")?;
+    let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors");
+    let (good, claims, corrupt) = (
+        vectors.join("duel.normal.mvdz"),
+        vectors.join("claims.mvdz"),
+        vectors.join("hostile-crc.mvdz"),
+    );
+    let output = dir.join("claims.mvd");
+    assert!(
+        run(&[Path::new("decompress"), &claims, &output])?
+            .status
+            .success()
+    );
+    let outcome = run(&[Path::new("verify"), &good])?;
+    assert!(outcome.status.success(), "{outcome:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&outcome.stdout),
+        format!("{}: ok\n", good.display())
+    );
+    let outcome = run(&[Path::new("verify"), &claims, &corrupt, &good])?;
+    assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+    let stderr = String::from_utf8_lossy(&outcome.stderr);
+    assert_eq!(
+        stderr,
+        format!(
+            "error: {}: corrupt: trailer duration\nerror: {}: corrupt: demo size or checksum\n",
+            claims.display(),
+            corrupt.display()
+        )
+    );
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

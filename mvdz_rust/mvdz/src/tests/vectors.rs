@@ -3,6 +3,7 @@
 
 use super::common::*;
 use crate::format::*;
+use crate::protocol::DEM_SET;
 use anyhow::Context as _;
 use pretty_assertions::assert_eq;
 use sha2::{Digest, Sha256};
@@ -88,579 +89,109 @@ fn multi_demoinfo() -> Vec<u8> {
     demo
 }
 
-/// Returns (models block body, transform body). The structural streams are coded under
-/// context 0; the blob bytes go through the tokens as the encoder's do.
-fn transform_body(
-    structural: &[(usize, &[u8])],
-    blobs: &[(usize, &[u8])],
-) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let blob_bytes: Vec<u8> = (blobs.iter())
-        .flat_map(|(_, blob)| blob.iter().copied())
-        .collect();
-    let blob_counts: Vec<(usize, usize)> =
-        (blobs.iter()).map(|&(id, blob)| (id, blob.len())).collect();
-    let tokens = crate::lz::tokens(&blob_bytes);
-    token_body(structural, &blob_counts, &tokens)
-}
-
-/// As [`transform_body`], with the blob streams' counts and their tokens given.
-fn token_body(
-    structural: &[(usize, &[u8])],
-    blob_counts: &[(usize, usize)],
-    tokens: &crate::lz::Tokens,
-) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let (models, body) = token_models(structural, blob_counts, tokens)?;
-    Ok((crate::segment::models_body(&models)?, body))
-}
-
-/// The models by stream id before they are coded, and the transform body.
-type TokenModels = (Vec<Option<crate::rans::FileModel>>, Vec<u8>);
-
-/// As [`token_body`], with the models not yet coded.
-fn token_models(
-    structural: &[(usize, &[u8])],
-    blob_counts: &[(usize, usize)],
-    tokens: &crate::lz::Tokens,
-) -> anyhow::Result<TokenModels> {
-    use crate::rans;
-    use crate::streams::{LZ_DISTANCE, LZ_LENGTH, LZ_LITERAL, is_structural};
-    fn file_model(alphabet_size: usize, symbols: &[u8], contexts: &[u16]) -> rans::FileModel {
-        let mut tally = rans::Tally::new(alphabet_size);
-        tally.add(symbols, contexts);
-        tally.file_model()
-    }
-    const UNCODABLE: &str = "every symbol has a code";
-    let structural_streams: Vec<(usize, rans::StreamSymbols)> = (structural.iter())
-        .map(|&(id, symbols)| {
-            let stream = rans::StreamSymbols {
-                symbols: symbols.to_vec(),
-                contexts: vec![0; symbols.len()],
-                mantissas: Vec::new(),
-            };
-            (id, stream)
-        })
-        .collect();
-    let token_streams = [
-        (LZ_LITERAL, &tokens.literals),
-        (LZ_LENGTH, &tokens.lengths),
-        (LZ_DISTANCE, &tokens.distances),
-    ];
-    let streams = (structural_streams.iter())
-        .map(|(id, stream)| (*id, stream))
-        .chain(token_streams);
-    // (id, model, body)
-    let mut coded: Vec<(usize, rans::FileModel, Vec<u8>)> = Vec::new();
-    for (id, stream) in streams {
-        if !stream.symbols.is_empty() {
-            let alphabet_size = if is_structural(id) {
-                rans::STRUCTURAL_ALPHABET_SIZE
-            } else {
-                rans::NUMERIC_ALPHABET_SIZE
-            };
-            let model = file_model(alphabet_size, &stream.symbols, &stream.contexts);
-            let body = rans::encode_stream(stream, &model).context(UNCODABLE)?;
-            coded.push((id, model, body));
-        }
-    }
-    coded.sort_by_key(|&(id, ..)| id);
-    let coded_entries = (coded.iter()).map(|(id, _, stream_body)| (*id, stream_body.len()));
-    let entries: Vec<(usize, usize)> = coded_entries.chain(blob_counts.iter().copied()).collect();
-    let mut bodies = Vec::new();
-    let mut models: Vec<Option<rans::FileModel>> = Vec::new();
-    for (id, model, stream_body) in coded {
-        bodies.extend_from_slice(&stream_body);
-        models.resize_with(models.len().max(id + 1), || None);
-        models[id] = Some(model);
-    }
-    let table = StreamTable {
-        fields: [0; 2],
-        stream_count: entries.len(),
-        entries,
-        bodies,
-    };
-    Ok((models, table.build()))
-}
-
-/// A file whose only command loop escapes one command and walks the next, and its demo.
-fn escape_walks_on() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    use crate::streams::{COMMAND, ESCAPE_LENGTH, RAW, TIME, TYPE};
-    const DEM_ALL: u8 = 6;
-    const SVC_NOP: u8 = 1;
-    const ESCAPE: u8 = 0;
-    const END: u8 = 255;
-    let payload = [SVC_NOP, SVC_NOP];
-    let demo = [&[0, DEM_ALL][..], &2u32.to_le_bytes(), &payload].concat();
-    let body = transform_body(
-        &[
-            (TIME, &[0]),
-            (TYPE, &[DEM_ALL]),
-            (COMMAND, &[ESCAPE, SVC_NOP, 0, 0, 0, END]),
-        ],
-        &[(ESCAPE_LENGTH, &1u32.to_le_bytes()), (RAW, &[SVC_NOP])],
-    )?;
-    Ok((one_segment(&demo, &body)?, demo))
-}
-
-fn one_segment(demo: &[u8], (models, body): &(Vec<u8>, Vec<u8>)) -> anyhow::Result<Vec<u8>> {
-    let crc = crc32fast::hash(demo);
-    let duration_ms = crate::segment::duration_ms(demo);
-    let mut segment = segment_header_bytes(u32::try_from(demo.len())?, duration_ms, crc);
-    segment.extend_from_slice(body);
-    Ok(Parts {
-        header: Header::new(
-            demo.len() as u64,
-            u64::from(duration_ms),
-            crc,
-            Sha256::digest(demo).into(),
-        ),
-        models: models.clone(),
-        segments: vec![segment],
-    }
-    .build())
-}
-
 fn hostile(vectors: &mut Vec<Vector>) -> anyhow::Result<()> {
     let mut add = |name: &str, file: Vec<u8>, how: &str| {
         vectors.push((format!("hostile-{name}.mvdz"), file, None, how.to_string()));
     };
-    let demo = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    let base = crate::encode(&several_segments(&demo), 1)?;
+    let demo = synthetic(&[(1, "abc")], false);
+    let base = crate::encode(&demo, 1)?;
     let file_parts = parts(&base)?;
-    assert!(file_parts.segments.len() > 3);
+    let mut other = file_parts.clone();
+    other.trailer = with_size(&other.trailer, u64::MAX);
+    add("size", other.build(), "a claimed size of 2^64 - 1");
+    let mut other = file_parts.clone();
+    other.trailer = with_crc32(&other.trailer, other.trailer.crc32() ^ 1);
+    add("crc", other.build(), "one bit of the demo CRC flipped");
+    let mut other = file_parts.clone();
+    other.segments.extend(file_parts.segments.clone());
+    add("repeated", other.build(), "the segment twice");
+    let mut other = file_parts.clone();
+    other.segments.clear();
+    add("missing", other.build(), "the segment dropped");
+    let mut other = file_parts.clone();
+    other.segments[0].push(0);
+    add("range-trailing", other.build(), "an extra range byte");
+    let mut other = file_parts.clone();
+    other.segments[0].pop();
+    add("range-short", other.build(), "the last range byte dropped");
+    let mut other = file_parts;
+    other.segments[0].truncate(SEGMENT_FIELDS_SIZE + 4);
     add(
-        "base-cut",
-        base[..base.len() - 10].to_vec(),
-        "the base file (a synthetic demo repeated to several segments) without its last 10 bytes",
+        "state",
+        other.build(),
+        "only three bytes of the initial state",
     );
-    let mut edited_file = base.clone();
-    edited_file.push(0);
-    add(
-        "trailing-byte",
-        edited_file,
-        "one byte after the last segment",
-    );
-    let mut edited = file_parts.clone();
-    edited.header = with_size(&edited.header, edited.header.size() + 1);
-    add("header-size", edited.build(), "the header's size + 1");
-    let mut edited = file_parts.clone();
-    edited.header = with_crc32(&edited.header, edited.header.crc32() ^ 1);
-    add(
-        "header-crc",
-        edited.build(),
-        "one bit of the header's CRC-32 flipped",
-    );
-    let mut edited_file = base.clone();
-    edited_file[4] = 4;
-    add("version", edited_file, "version 4");
-    let mut edited = file_parts.clone();
-    edited.segments.remove(2);
-    add(
-        "dropped-segment",
-        edited.build(),
-        "the third segment removed",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments.swap(1, 2);
-    add(
-        "swapped-segments",
-        edited.build(),
-        "the second and third segments swapped",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments.insert(1, file_parts.segments[1].clone());
-    add(
-        "repeated-segment",
-        edited.build(),
-        "the second segment twice",
-    );
-    let mut edited = file_parts.clone();
-    edited.segments[1][SEGMENT_FIELDS_SIZE - 2] ^= 0x10;
-    add(
-        "segment-crc",
-        edited.build(),
-        "one bit of the second segment's CRC-32 flipped",
-    );
-    let mut edited = file_parts.clone();
-    edited
-        .segments
-        .insert(1, segment_header_bytes(0, 0, crc32fast::hash(&[])));
-    add("segment-empty", edited.build(), "an empty segment");
-    let mut edited = file_parts.clone();
-    edited.segments[0].resize(SEGMENT_FIELDS_SIZE + usize::try_from(MAX_CODED_LEN)? + 1, 0);
-    add(
-        "segment-length",
-        edited.build(),
-        "the first segment padded with zeros to one byte over the largest coded length (2 MiB)",
-    );
-    let mut edited_file = base[..HEADER_SIZE].to_vec();
-    edited_file.extend_from_slice(&(256u32 << 20).to_le_bytes());
-    edited_file.extend_from_slice(&[0; 100]);
-    add(
-        "models-size",
-        edited_file,
-        "a models block of 256 MiB declared in a few bytes",
-    );
-    let mut edited_file = base[..HEADER_SIZE].to_vec();
-    for segment in &file_parts.segments {
-        write_segment(&mut edited_file, segment);
-    }
-    add(
-        "models-missing",
-        edited_file,
-        "the base file without its models block",
-    );
-    let mut one = Demo(Vec::new());
-    one.hidden(
-        0,
-        &[(1, &usercmd_block(0, 0, 13, [0.0; 3], [0; 3], [0, 0]))],
-    );
-    let one = one.0;
-    let usercmd_segment = |usercmd: Option<&[u8]>, misc: Option<&[u8]>| {
-        use crate::streams::*;
-        let mut structural: Vec<(usize, &[u8])> = vec![(TIME, &[0]), (TYPE, &[3])];
-        if let Some(usercmd) = usercmd {
-            structural.push((USERCMD, usercmd));
-        }
-        let mut blobs: Vec<(usize, &[u8])> = vec![
-            (MASK, &[0; 4]),
-            (HIDDEN_TAG, &[1, 2]),
-            (HIDDEN_LENGTH, &[23, 0, 0, 0]),
-            (HIDDEN_TYPE, &[1, 0]),
-        ];
-        if let Some(misc) = misc {
-            blobs.push((HIDDEN_MISC, misc));
-        }
-        one_segment(&one, &transform_body(&structural, &blobs)?)
-    };
-    add(
-        "ucmd-grid",
-        usercmd_segment(Some(&[0, 0, 13, 9]), None)?,
-        "a usercmd block whose grid flags symbol is 9",
-    );
-    let misc = usercmd_block(0, 0, 13, [0.0; 3], [0; 3], [0, 0]);
-    add(
-        "ucmd-misc",
-        usercmd_segment(None, Some(&misc))?,
-        "a usercmd block (type 1, 23 bytes) stored in HIDDEN_MISC, no USERCMD stream",
-    );
-    let mut edited = file_parts.clone();
-    let mut segment = segment_header_bytes(u32::try_from(MAX_RAW_LEN)?, 0, 0);
-    segment.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0, 0]);
-    edited.header = with_size(&edited.header, MAX_RAW_LEN);
-    edited.segments = vec![segment];
-    add(
-        "segment-declared",
-        edited.build(),
-        "a segment declaring 1 MiB of demo in 9 bytes",
-    );
-    add(
-        "header-short",
-        base[..30].to_vec(),
-        "the first 30 bytes of the header",
-    );
-    add("header-tiny", b"MVDZ\x03".to_vec(), "magic and one byte");
-    let mut edited_file = base;
-    edited_file[3] = b'X';
-    add("magic", edited_file, "the magic `MVDX`");
-    blob_tokens(&mut add)?;
-    stream_table(&mut add)?;
-    models_block(&mut add)
-}
-
-/// One-segment files whose stream table breaks a rule of FORMAT.md 3.1.
-fn stream_table(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    let demo = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    let file_parts = parts(&crate::encode(&demo, 1)?)?;
-    anyhow::ensure!(file_parts.segments.len() == 1, "one segment");
-    let segment = &file_parts.segments[0];
-    let table = StreamTable::parse(&segment[SEGMENT_FIELDS_SIZE..])?;
-    let raw_len = demo.len();
-    let with_table = |table: &StreamTable| {
-        let mut edited = file_parts.clone();
-        edited.segments[0] = [&segment[..SEGMENT_FIELDS_SIZE], &table.build()].concat();
-        edited.build()
-    };
-    let blob_at: Vec<usize> = (0..table.entries.len())
-        .filter(|&index| crate::streams::is_blob(table.entries[index].0))
-        .collect();
-    let last_blob = *blob_at.last().context("a blob stream")?;
-    let mut edited = table.clone();
-    edited.stream_count = 323;
-    add(
-        "table-count",
-        with_table(&edited),
-        "a stream table declaring 323 streams",
-    );
-    let mut edited = table.clone();
-    edited.entries[last_blob].0 = crate::streams::STREAM_COUNT;
-    add(
-        "table-id",
-        with_table(&edited),
-        "a blob stream with id 315, past the last",
-    );
-    let mut edited = table.clone();
-    edited.entries[last_blob].0 = table.entries[blob_at[blob_at.len() - 2]].0;
-    add(
-        "table-dup-id",
-        with_table(&edited),
-        "the last blob stream's id set to the one before it (the same id twice)",
-    );
-    let mut edited = table.clone();
-    let (first_len, second_len) = (table.entries[0].1, table.entries[1].1);
-    anyhow::ensure!(blob_at[0] >= 2, "two coded streams");
-    edited.entries.swap(0, 1);
-    edited.bodies[..first_len + second_len].rotate_left(first_len);
-    add(
-        "table-order",
-        with_table(&edited),
-        "the first two streams swapped, entries and bodies (stream ids not increasing)",
-    );
-    let blob_total: usize = blob_at.iter().map(|&index| table.entries[index].1).sum();
-    let mut edited = table.clone();
-    edited.entries[last_blob].1 += 2 * raw_len + 1 - blob_total;
-    add(
-        "table-blob-total",
-        with_table(&edited),
-        "the last blob stream's size raised so the blob sizes sum to 2 * raw_len + 1",
-    );
-    let mut edited = table.clone();
-    edited.bodies.push(0);
-    add(
-        "table-trailing",
-        with_table(&edited),
-        "one byte after the last stream body",
-    );
-    let mut edited = table.clone();
-    let (first, second) = (blob_at[0], blob_at[1]);
-    edited.entries[first].1 -= 1;
-    edited.entries[second].1 += 1;
-    add(
-        "blob-split",
-        with_table(&edited),
-        "the first two blob streams' sizes moved by one byte: the same blob bytes, split differently",
-    );
-    let rans_len = u32::from_le_bytes(table.bodies[..4].try_into()?);
-    let mut edited = table.clone();
-    let rans_end = 4 + rans_len as usize;
-    edited.bodies.drain(rans_end - 2..rans_end);
-    edited.bodies[..4].copy_from_slice(&(rans_len - 2).to_le_bytes());
-    edited.entries[0].1 -= 2;
-    add(
-        "rans-short",
-        with_table(&edited),
-        "the first stream body without its last rANS word",
-    );
-    let mut edited = table.clone();
-    edited.bodies[4..6].fill(0);
-    add(
-        "rans-low-state",
-        with_table(&edited),
-        "the first stream body's first rANS word zeroed: an initial state below 2^16",
-    );
-    let mut edited = table;
-    edited.bodies[..4].copy_from_slice(&(rans_len + 1).to_le_bytes());
-    add(
-        "rans-odd",
-        with_table(&edited),
-        "the first stream body's rans_len raised by one, to an odd length",
-    );
-    Ok(())
-}
-
-/// Four bytes of tail, with tokens no encoder writes.
-fn blob_tokens(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    use crate::lz::Token;
-    use crate::streams::TAIL;
-    let demo = b"aaaa";
-    let literal = Token::Literal(b'a');
-    for (name, tokens, how) in [
-        (
-            "lz-distance",
-            vec![
-                literal,
-                Token::Match {
-                    len: 3,
-                    distance: 2,
-                },
-            ],
-            "a match reaching 2 bytes back after 1 byte",
-        ),
-        (
-            "lz-overrun",
-            vec![
-                literal,
-                Token::Match {
-                    len: 9,
-                    distance: 1,
-                },
-            ],
-            "a match of 9 bytes where 3 are left",
-        ),
+    for (name, offset) in [
+        ("magic", 0),
+        ("version", 4),
+        ("segment-crc", HEADER_SIZE + 12),
+        ("mode", HEADER_SIZE + 16),
+        ("initial", HEADER_SIZE + 17),
+        ("last", base.len() - TRAILER_SIZE - 1),
+        ("stop", base.len() - TRAILER_SIZE),
     ] {
-        let tokens = crate::lz::code(demo, &tokens);
-        let body = token_body(&[], &[(TAIL, demo.len())], &tokens)?;
-        add(name, one_segment(demo, &body)?, how);
+        let mut edited = base.clone();
+        edited[offset] ^= 255;
+        add(name, edited, &format!("byte {offset} inverted"));
     }
-    let longer = b"aaaaa";
-    let body = token_body(&[], &[(TAIL, longer.len())], &crate::lz::tokens(longer))?;
+    for (name, offset, value) in [
+        ("length", HEADER_SIZE, u32::MAX),
+        ("empty", HEADER_SIZE + 4, 0),
+        ("raw-length", HEADER_SIZE + 4, MAX_RAW_LEN as u32 + 1),
+        ("coded-longer", HEADER_SIZE + 4, 1),
+        ("range-max", HEADER_SIZE + 17, u32::MAX),
+    ] {
+        let mut edited = base.clone();
+        edited[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        add(name, edited, &format!("u32 at {offset} set to {value}"));
+    }
+    for (index, len) in [5, 8, 11, base.len() - 1].into_iter().enumerate() {
+        add(
+            &format!("cut-{index}"),
+            base[..len].to_vec(),
+            &format!("first {len} bytes"),
+        );
+    }
+    let mut trailing = base;
+    trailing.push(0);
+    add("trailing", trailing, "one byte after the trailer");
+    let mut swapped = parts(&crate::encode(&width_switch_demo(), 1)?)?;
+    swapped.segments.swap(0, 1);
     add(
-        "tail-long",
-        one_segment(demo, &body)?,
-        "a `TAIL` stream of raw_len + 1 bytes",
+        "swapped",
+        swapped.build(),
+        "the width-switch demo with its first two segments exchanged",
     );
-    let stored = StreamTable {
-        fields: [0; 2],
-        stream_count: 0,
-        entries: Vec::new(),
-        bodies: demo[..3].to_vec(),
-    };
-    add(
-        "stored-len",
-        one_segment(demo, &(Vec::new(), stored.build()))?,
-        "a stored segment of 4 bytes holding 3",
-    );
-    Ok(())
+    walk_rules(&mut add)
 }
 
-fn models_block(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
-    use crate::streams::{LZ_LENGTH, TAIL};
-    const OVER_ONE_PER_CONTEXT: u32 = (1 << 16) + 1;
-    let usercmd = usercmd_demo();
-    let file = crate::encode(&several_segments(&usercmd), 1)?;
-    let file_parts = parts(&file)?;
-    assert!(
-        !file_parts.models.is_empty(),
-        "a segmented normal file has models"
-    );
-    let models = models_parts(&file_parts.models)?;
-    let entries = models.entries.clone();
-    let with_models = |models_body: Vec<u8>| {
-        let mut edited = file_parts.clone();
-        edited.models = models_body;
-        edited.build()
-    };
-    let with_entries = |entries: &[ModelEntry]| {
-        let edited = ModelsParts {
-            meta: models.meta.clone(),
-            entries: entries.to_vec(),
-        };
-        with_models(edited.build())
-    };
-    let mut edited = entries.clone();
-    edited.remove(0);
-    add(
-        "tables-no-entry",
-        with_entries(&edited),
-        "the models block without the entry of a stream the segments code with rANS",
-    );
-    add(
-        "tables-missing",
-        with_models(Vec::new()),
-        "an empty models block: rANS streams without a model",
-    );
-    let mut edited = entries.clone();
-    edited.swap(0, 1);
-    add(
-        "tables-order",
-        with_entries(&edited),
-        "two entries of the models block swapped (stream ids not increasing)",
-    );
-    let mut edited = entries.clone();
-    edited.insert(1, edited[0].clone());
-    add(
-        "tables-dup-id",
-        with_entries(&edited),
-        "an entry of the models block repeated (the same stream id twice)",
-    );
-    let structural_entry = entries
-        .iter()
-        .find(|entry| crate::streams::is_structural(entry.stream))
-        .context("a structural stream's model")?;
-    let numeric_at = entries
-        .iter()
-        .position(|entry| crate::streams::is_numeric(entry.stream))
-        .context("a numeric stream's model")?;
-    let as_stream = |stream: usize| ModelEntry {
-        stream,
-        ..structural_entry.clone()
-    };
-    let mut edited = entries.clone();
-    edited.push(as_stream(crate::streams::TAIL));
-    add(
-        "tables-blob-id",
-        with_entries(&edited),
-        "a model for a blob stream (the tail)",
-    );
-    let mut edited = entries.clone();
-    edited.push(as_stream(crate::streams::STREAM_COUNT));
-    add(
-        "tables-unassigned-id",
-        with_entries(&edited),
-        "a model for a stream id past the last",
-    );
-    add(
-        "tables-empty",
-        with_entries(&[]),
-        "a models block with n = 0",
-    );
-    let mut edited = file_parts.models.clone();
-    edited.push(0);
-    add(
-        "tables-trailing",
-        with_models(edited),
-        "a models block with one byte after its last entry",
-    );
-    let mut edited = entries.clone();
-    edited[0].coded.push(0);
-    add(
-        "tables-padding",
-        with_entries(&edited),
-        "a model whose coded stream has one byte of padding (not consumed exactly)",
-    );
-    let mut edited = entries.clone();
-    edited[numeric_at] = as_stream(entries[numeric_at].stream);
-    add(
-        "tables-alphabet",
-        with_entries(&edited),
-        "a numeric stream's entry holding a structural model (the raw length of alphabet 256)",
-    );
-    let mut edited = entries.clone();
-    edited[0].raw_len = 1 << 22;
-    add(
-        "tables-raw-size",
-        with_entries(&edited),
-        "a model declaring 4 MiB of raw bytes: the models together over the limit",
-    );
-    // three literals: the lengths' model has one table with one symbol, which has every
-    // slot whatever its count, so only the limit refuses the file
-    let literals = b"abc";
-    let tokens = crate::lz::tokens(literals);
-    let (literal_models, body) = token_models(&[], &[(TAIL, literals.len())], &tokens)?;
-    let mut raw_models: Vec<(usize, Vec<u8>)> = (literal_models.iter().enumerate())
-        .filter_map(|(stream, model)| Some((stream, model.as_ref()?.raw().to_vec())))
-        .collect();
-    let (_, lengths) = (raw_models.iter_mut())
-        .find(|(stream, _)| *stream == LZ_LENGTH)
-        .context("a model of the lengths")?;
-    let no_own_contexts = 0u32.to_le_bytes();
-    assert!(lengths.starts_with(&no_own_contexts) && lengths[4] > 0);
-    lengths[4] = crate::math::MAX_QUANTIZED as u8 + 1;
-    let listed: Vec<(usize, &[u8])> = (raw_models.iter())
-        .map(|(stream, raw)| (*stream, &raw[..]))
-        .collect();
-    let models_body = crate::rans::write_models_block(&listed)?.body;
-    add(
-        "tables-quantized",
-        one_segment(literals, &(models_body, body))?,
-        "a quantized count of 66, over the largest, for the only symbol of a table",
-    );
-    let own_count_only = OVER_ONE_PER_CONTEXT.to_le_bytes();
-    let block = crate::rans::write_models_block(&[(entries[0].stream, &own_count_only)])?;
-    add(
-        "tables-own-count",
-        with_models(block.body),
-        "a model declaring 65537 own tables: more than there are contexts",
-    );
+/// One vector per walk rule: a byte of the encoded commands demo set, found by trying
+/// every value at every offset in order.
+fn walk_rules(add: &mut impl FnMut(&str, Vec<u8>, &str)) -> anyhow::Result<()> {
+    let base = crate::encode(&commands_demo(), 1)?;
+    for (rule, offset, value) in [
+        ("byte", 1420, 124),
+        ("command", 26, 3),
+        ("duplicate symbol", 25, 1),
+        ("empty suffix", 41, 17),
+        ("field length", 26, 1),
+        ("hidden command", 172, 40),
+        ("range interval", 124, 237),
+        ("residual bucket", 26, 66),
+        ("residual magnitude", 147, 179),
+        ("residual width", 126, 114),
+        ("unsupported field", 27, 0),
+    ] {
+        let mut edited = base.clone();
+        edited[offset] = value;
+        assert_eq!(
+            crate::decode(&edited, 1).err(),
+            Some(crate::Error::Corrupt(rule)),
+            "{rule}: search again"
+        );
+        let how = format!("commands demo, byte {offset} set to {value}");
+        add(&rule.replace(' ', "-"), edited, &how);
+    }
     Ok(())
 }
 
@@ -745,14 +276,12 @@ fn mvd1_float_demo() -> Vec<u8> {
 fn mvd1_float_demo_is_walked() -> anyhow::Result<()> {
     let demo = mvd1_float_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
 
-/// Every frame type, every command the sizer knows (FORMAT.md 8
-/// rule 12) and the playerinfo, packet-entity, sound and temp-entity forms, first without
-/// and then with FTE extensions. The walk escapes nothing.
+/// Every frame type, known and opaque commands, then FTE extensions.
 fn commands_demo() -> Vec<u8> {
     const FTE_EXTENSIONS: u32 = 1 << 3 | 1 << 19; // FTE_PEXT_TRANS, FTE_PEXT_COLOR_MOD
     let coords = |x: i16, y: i16, z: i16| [x, y, z].map(i16::to_le_bytes).concat();
@@ -963,14 +492,14 @@ fn commands_demo() -> Vec<u8> {
 
 fn protocol_change_demo() -> Vec<u8> {
     let small = synthetic(&[(0, "{}")], false);
-    let copies = 3 * crate::segment::SEGMENT_TARGET_LEN / (2 * small.len());
+    let copies = 3 * MAX_RAW_LEN as usize / (2 * small.len());
     let mut demo = Demo(small.repeat(copies));
     let server_data = message(
-        crate::protocol::SVC_SERVER_DATA,
+        11,
         &[
             b"MVD1",
-            &(1u32 << 30).to_le_bytes(),
-            &crate::protocol::PROTOCOL_VERSION.to_le_bytes(),
+            &(1u32 << 0).to_le_bytes(),
+            &28u32.to_le_bytes(),
             &1u32.to_le_bytes(),
             &c_string("qw"),
             &0u32.to_le_bytes(),
@@ -998,16 +527,84 @@ fn entity_words_demo() -> Vec<u8> {
         packet.extend_from_slice(&((511 - index % 511) as u16).to_le_bytes());
     }
     packet.extend_from_slice(&[0, 0]);
-    demo.frame(5, crate::protocol::DEM_ALL, &packet);
+    demo.frame(5, 6, &packet);
     demo.0.extend_from_slice(&synthetic(&[], false));
     demo.0
+}
+
+/// A player info cut short: its body does not fit the payload.
+fn bad_frame() -> Vec<u8> {
+    let mut demo = Demo(Vec::new());
+    demo.frame(0, 6, &[crate::protocol::SVC_PLAYER_INFO, 0]);
+    demo.0
+}
+
+/// Good frames, then `bad_count` bad frames, then good frames.
+fn bad_frames_demo(has_frames_before: bool, bad_count: usize) -> Vec<u8> {
+    let good = synthetic(&[], false);
+    let before = if has_frames_before { &good[..] } else { &[] };
+    [before, &bad_frame().repeat(bad_count), &good].concat()
+}
+
+/// FORMAT.md 5.3: every command whose layout does not fit or fails a test is a suffix.
+fn avoided_failures_demo() -> Vec<u8> {
+    let mut demo = Demo(synthetic(&[], false));
+    demo.frame(13, 6, &message(23, &[&[20], &[1; 12]]));
+    demo.frame(13, 6, &message(23, &[]));
+    demo.frame(13, 6, &message(37, &[&[1, 2]]));
+    demo.frame(13, 6, &message(3, &[&[5]]));
+    demo.frame(13, 6, &message(6, &[&[0, 0xc0, 1]]));
+    demo.frame(13, 6, &message(42, &[&[1, 7, 0, 0, 1, 2]]));
+    demo.frame(13, 6, &message(47, &[&[1, 0x0e]]));
+    demo.frame(13, 6, &message(48, &[&[0, 0, 0]]));
+    demo.0.extend(synthetic(&[], false));
+    demo.0
+}
+
+#[test]
+fn short_bodies_are_suffixes() -> anyhow::Result<()> {
+    let mut demos = vec![avoided_failures_demo()];
+    for (has_frames_before, bad_count) in [(true, 1), (false, 1), (true, 3)] {
+        demos.push(bad_frames_demo(has_frames_before, bad_count));
+    }
+    for demo in demos {
+        let file = crate::encode(&demo, 1)?;
+        assert_eq!(stored_len(&file)?, 0);
+        assert_eq!(parts(&file)?.segments.len(), 1);
+        assert_eq!(crate::decode(&file, 1)?, demo);
+    }
+    Ok(())
+}
+
+/// Bytes that are not frames are stored up to the next eight frames, also with threads.
+#[test]
+fn stored_cuts_are_the_same_with_threads() -> anyhow::Result<()> {
+    let good = several_segments(&synthetic(&[], false));
+    let not_frames = [0u8; 40];
+    let demos = [
+        truncated_match_demo(),
+        [&good[..], &not_frames, &good].concat(),
+        [&not_frames[..], &good, &bad_frame(), &not_frames, &good].concat(),
+    ];
+    for (index, demo) in demos.iter().enumerate() {
+        let one_thread = crate::encode(demo, 1)?;
+        assert!(index == 0 || stored_len(&one_thread)? >= not_frames.len());
+        for max_threads in [2, 3, 4] {
+            assert!(
+                crate::encode(demo, max_threads)? == one_thread,
+                "demo {index}, {max_threads} threads: another file"
+            );
+        }
+        assert!(crate::decode(&one_thread, 4)? == *demo, "demo {index}");
+    }
+    Ok(())
 }
 
 #[test]
 fn commands_demo_is_walked() -> anyhow::Result<()> {
     let demo = commands_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
@@ -1021,12 +618,12 @@ fn two_matches_demo() -> Vec<u8> {
 fn second_match_starts_from_its_own_server_data() -> anyhow::Result<()> {
     let demo = two_matches_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(stored_len(&file)?, 0);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
 
-/// Three matches in one segment: 16-bit coordinates, float (MVD1), 16-bit again, then a
+/// Three matches with mode changes, 16-bit coordinates, float (MVD1), 16-bit again, then a
 /// sound before the player's next origin.
 fn width_switch_demo() -> Vec<u8> {
     const MVD_PEXT_1_FLOAT_COORDS: u32 = 1 << 0;
@@ -1102,7 +699,7 @@ fn width_switch_demo() -> Vec<u8> {
 fn width_switch_demo_is_walked() -> anyhow::Result<()> {
     let demo = width_switch_demo();
     let file = crate::encode(&demo, 1)?;
-    assert_eq!(unstructured_len(&file)?, 0);
+    assert_eq!(parts(&file)?.segments.len(), 3);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
@@ -1118,30 +715,359 @@ fn truncated_match_demo() -> Vec<u8> {
 fn frames_are_walked_again_after_a_truncated_match() -> anyhow::Result<()> {
     let demo = truncated_match_demo();
     let file = crate::encode(&demo, 1)?;
-    let unframed_segment_or_two = 2 * crate::segment::SEGMENT_TARGET_LEN;
-    assert!(unstructured_len(&file)? < unframed_segment_or_two);
+    let unframed_segment_or_two = 2 * MAX_RAW_LEN as usize;
+    assert!(stored_len(&file)? < unframed_segment_or_two);
     assert_eq!(crate::decode(&file, 1)?, demo);
     Ok(())
 }
 
-/// None without the sample demos.
-fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
-    let sources = || {
-        let duel = duel()?;
-        let fte = sample("03fc8ec2603c3862cbc64fd746adf4a662921951fbb189c666f6cc84d85c1673")?;
-        Some((duel, fte))
+/// Bytes that start no frame, then frames: the stored part runs to the first eight whole
+/// frames (section 3.2).
+fn resync_demos() -> [(&'static str, Vec<u8>, &'static str); 2] {
+    let frames = |count: usize| [1, DEM_SET, 0, 0, 0, 0, 0, 0, 0, 0].repeat(count);
+    let seven_then_eight = [vec![0; 100], frames(7), vec![0; 100], frames(20)].concat();
+    let window_end = [vec![0; MAX_RAW_LEN as usize - 80], frames(28)].concat();
+    [
+        (
+            "resync-seven.normal.mvdz",
+            seven_then_eight,
+            "zeros, 7 frames, zeros, 20 frames: 7 whole frames do not end the stored part",
+        ),
+        (
+            "resync-window-end.normal.mvdz",
+            window_end,
+            "zeros, then 8 frames that end at the window end, then 20 more",
+        ),
+    ]
+}
+
+/// One frame of an unknown command: row (0, 0) of Plain gets 256 symbols, then a run of
+/// its last one.
+fn slow_row_demo() -> Vec<u8> {
+    let symbols = std::iter::once(200).chain((1..=255).filter(|&byte| byte != 200));
+    let mut payload: Vec<u8> = symbols.flat_map(|byte| [byte, 0, 0]).collect();
+    payload.resize(MAX_RAW_LEN as usize - 6, 0);
+    let mut demo = Demo(Vec::new());
+    demo.frame(0, 1, &payload);
+    demo.0
+}
+
+/// The demo cut into three parts at frame starts, each coded alone, the second stored.
+fn cut_again(demo: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut starts = vec![0];
+    while let Some(len) = crate::protocol::frame_len(&demo[*starts.last().unwrap_or(&0)..]) {
+        starts.push(starts.last().unwrap_or(&0) + len);
+    }
+    let (first, second) = (starts[starts.len() / 3], starts[2 * starts.len() / 3]);
+    let mut segments = parts(&crate::encode(&demo[..first], 1)?)?.segments;
+    segments.extend(parts(&all_stored(&demo[first..second]))?.segments);
+    segments.extend(parts(&crate::encode(&demo[second..], 1)?)?.segments);
+    let duration_ms = segments
+        .iter()
+        .map(|segment| {
+            u64::from(u32::from_le_bytes([
+                segment[4], segment[5], segment[6], segment[7],
+            ]))
+        })
+        .sum();
+    let trailer = Trailer::new(
+        demo.len() as u64,
+        duration_ms,
+        crc32fast::hash(demo),
+        Sha256::digest(demo).into(),
+    );
+    Ok(Parts { trailer, segments }.build())
+}
+
+/// The format bounds work per segment only: a generous bound catches a quadratic decoder.
+#[test]
+fn slow_row_decodes_in_time() -> anyhow::Result<()> {
+    let file = std::fs::read(dir().join("slow-row.normal.mvdz"))?;
+    let start = std::time::Instant::now();
+    assert_eq!(crate::decode(&file, 1)?.len(), MAX_RAW_LEN as usize);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    Ok(())
+}
+
+/// One frame of three no-ops, then of four: 9 bytes that code in 9 (stored) and 10 bytes
+/// that code in 9 (coded), section 3.2.
+fn size_demos() -> [Vec<u8>; 2] {
+    let mut tie = Demo(Vec::new());
+    tie.frame(13, 6, &[1, 1, 1]);
+    let mut win = Demo(Vec::new());
+    win.frame(13, 6, &[1, 1, 1, 1]);
+    [tie.0, win.0]
+}
+
+/// `svc_serverdata` with these extension tags and flags, then 28 unless `is_ended` is false.
+fn server_data(extensions: &[(&[u8; 4], u32)], is_ended: bool) -> Vec<u8> {
+    let mut parts = Vec::new();
+    for (tag, flags) in extensions {
+        parts.push(tag.to_vec());
+        parts.push(flags.to_le_bytes().to_vec());
+    }
+    if is_ended {
+        parts.extend([28u32.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec()]);
+        parts.extend([
+            c_string("qw"),
+            0u32.to_le_bytes().to_vec(),
+            c_string("modes"),
+        ]);
+    }
+    message(11, &parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
+/// Player and entity updates with coordinates of `coord_size` bytes and entity angles of
+/// `angle_size`, then in mode 1 or 2 the residuals `i32::MAX` and `i32::MIN` on player 0.
+fn moving_frames(demo: &mut Demo, coord_size: usize, angle_size: usize, count: u8) {
+    const ORIGINS: u16 = 0b111;
+    let coord = |value: i32| value.to_le_bytes()[..coord_size].to_vec();
+    for step in 0..count {
+        let position = i32::from(step) * 24;
+        let origin = [coord(position), coord(-position), coord(16)].concat();
+        let mut payload = message(42, &[&[1], &ORIGINS.to_le_bytes(), &[step % 4], &origin]);
+        // entity 9: origins and all three angles
+        let head: u16 = 9 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 12 | 1 << 15;
+        let mut entities = vec![47];
+        entities.extend_from_slice(&head.to_le_bytes());
+        entities.push(1 << 0 | 1 << 1);
+        for axis in 0..3 {
+            entities.extend(coord(position + axis));
+            entities.extend_from_slice(&(i32::from(step) * 300 + axis).to_le_bytes()[..angle_size]);
+        }
+        entities.extend_from_slice(&[0, 0]);
+        payload.extend(entities);
+        demo.frame(13, 6, &payload);
+    }
+    if coord_size == 4 {
+        for x in [i32::MAX, i32::MAX - 1] {
+            let origin = [x.to_le_bytes(), 0i32.to_le_bytes(), 0i32.to_le_bytes()].concat();
+            demo.frame(
+                13,
+                6,
+                &message(42, &[&[0], &ORIGINS.to_le_bytes(), &[0], &origin]),
+            );
+        }
+    }
+}
+
+/// Announcements: type 249 with a flags word of 28 before MVD1, stored by its noise; zeros and a
+/// skipped FTEX announcement, stored; mode 1 frames; MVD1 then FTEX; FTEX then MVD1; an
+/// announcement without its 28; a bare 28 (sections 3.1 and 3.2).
+fn modes_demo() -> Vec<u8> {
+    const MVD_FLOAT_COORDS: u32 = 1 << 0;
+    const FTE_FLOAT_COORDS: u32 = 1 << 15;
+    let mut demo = Demo(Vec::new());
+    let mut rng = Rng(0x00d1_ce5e);
+    let noise: Vec<u8> = (0..1000).map(|_| rng.next() as u8).collect();
+    let first = server_data(&[(b"XXXX", 28), (b"MVD1", MVD_FLOAT_COORDS)], true);
+    demo.frame(0, 249, &[first, noise].concat());
+    demo.0.extend_from_slice(&[0; 40]);
+    demo.frame(0, 6, &server_data(&[(b"FTEX", FTE_FLOAT_COORDS)], true));
+    demo.0.extend_from_slice(&[0; 40]);
+    moving_frames(&mut demo, 4, 1, 30);
+    let both = [(b"MVD1", MVD_FLOAT_COORDS), (b"FTEX", FTE_FLOAT_COORDS)];
+    demo.frame(0, 6, &server_data(&both, true));
+    moving_frames(&mut demo, 4, 2, 10);
+    demo.frame(0, 6, &server_data(&[both[1], both[0]], true));
+    demo.frame(0, 6, &server_data(&[(b"MVD1", MVD_FLOAT_COORDS)], false));
+    moving_frames(&mut demo, 4, 2, 10);
+    demo.frame(0, 6, &server_data(&[], true));
+    moving_frames(&mut demo, 2, 1, 10);
+    demo.0
+}
+
+/// Payload edge cases of section 5.3: empty payloads, a command byte of 0 or 255, the
+/// commands 24, 27 and 28, then bodies cut short after a command that fits.
+fn payloads_demo() -> Vec<u8> {
+    let mut demo = Demo(Vec::new());
+    demo.frame(13, 1, &[]);
+    demo.frame(13, 6, &[]);
+    demo.hidden(13, &[]);
+    demo.frame(13, 6, &[0, 5, 6]);
+    demo.frame(13, 6, &[255, 1, 2]);
+    let empty: &[&[u8]] = &[];
+    let commands = [message(24, &[&[1]]), message(27, empty), message(28, empty)];
+    demo.frame(13, 6, &[commands.concat(), message(1, empty)].concat());
+    for short in [
+        message(37, &[&[1, 2]]),
+        message(23, &[&[3], &[1, 2]]),
+        message(48, &[&[0, 0]]),
+        message(47, &[&(5u16 | 1 << 13).to_le_bytes(), &[7]]),
+    ] {
+        demo.frame(13, 6, &[message(1, empty), short].concat());
+    }
+    demo.0
+}
+
+/// Section 7: one player updated twice in a frame, then after 33150 ms; a kind 2 frame
+/// with time; player 255 and stat 255 of target 31; an entity with the model in both
+/// flag bytes and a second extension byte; entity 88 heard as sound source 600; sounds
+/// and beams from 32 and 33.
+fn layouts_demo() -> Vec<u8> {
+    const ORIGINS: u16 = 0b111;
+    let coords = |x: i16, y: i16, z: i16| [x, y, z].map(i16::to_le_bytes).concat();
+    let player = |number: u8, x: i16| {
+        message(
+            42,
+            &[
+                &[number],
+                &ORIGINS.to_le_bytes(),
+                &[0],
+                &coords(x, 2 * x, 24),
+            ],
+        )
     };
-    let Some((duel, fte)) = sources() else {
+    let empty: &[&[u8]] = &[];
+    let mut demo = Demo(Vec::new());
+    for step in 0..6 {
+        demo.frame(13, 6, &[player(3, 40 * step), player(31, step)].concat());
+    }
+    demo.frame(13, 6, &[player(3, 260), player(3, 270)].concat());
+    demo.frame(13, 6, &player(3, 300));
+    for _ in 0..130 {
+        demo.frame(255, 1, &[]);
+    }
+    demo.frame(13, 6, &player(3, 330));
+    demo.0
+        .extend_from_slice(&[50, DEM_SET, 1, 0, 0, 0, 2, 0, 0, 0]);
+    demo.frame(13, 6, &player(3, 360));
+    demo.frame(
+        13,
+        31 << 3 | 5,
+        &[player(255, -5), message(3, &[&[255, 9]])].concat(),
+    );
+    let head_88: u16 = 88 + (1 << 9 | 1 << 10 | 1 << 11);
+    let mut entities = vec![47];
+    entities.extend_from_slice(&head_88.to_le_bytes());
+    entities.extend(coords(-700, 300, 64));
+    let head_model: u16 = 20 + (1 << 15);
+    entities.extend_from_slice(&head_model.to_le_bytes());
+    entities.extend_from_slice(&[1 << 2 | 1 << 7, 1 << 3 | 1 << 7, 1 << 1, 42]);
+    entities.extend_from_slice(&[0, 0]);
+    demo.frame(13, 6, &entities);
+    let sound = |number: u16| {
+        message(
+            6,
+            &[
+                &(number << 3 | 1).to_le_bytes(),
+                &[2],
+                &coords(-700, 300, 64),
+            ],
+        )
+    };
+    let beam = |number: u16| {
+        message(
+            23,
+            &[
+                &[5],
+                &number.to_le_bytes(),
+                &coords(1, 2, 3),
+                &coords(9, 8, 7),
+            ],
+        )
+    };
+    demo.frame(
+        13,
+        6,
+        &[
+            sound(600),
+            sound(32),
+            sound(33),
+            beam(32),
+            beam(33),
+            message(1, empty),
+        ]
+        .concat(),
+    );
+    demo.0
+}
+
+/// Hidden payloads of section 7.4: a record then a suffix; the first 28 bytes of a record
+/// at the payload end, completed by the next frame's time byte; players 40 and 200; the
+/// grid ends 32767 and -32768; the word one above `grid(1)`.
+fn hidden_demo() -> Vec<u8> {
+    let record = |player: u8, angles: [f32; 3], impulse: u8| {
+        let block = usercmd_block(player, 0, 13, angles, [320, 0, 0], [0, impulse]);
+        [
+            &(block.len() as u32).to_le_bytes()[..],
+            &1u16.to_le_bytes(),
+            &block,
+        ]
+        .concat()
+    };
+    let hidden_payload = |demo: &mut Demo, time: u8, payload: &[u8]| {
+        demo.0.extend_from_slice(&[time, 3, 0, 0, 0, 0]);
+        demo.0
+            .extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        demo.0.extend_from_slice(payload);
+    };
+    let ends = [f32::from_bits(0x4333_fe98), -180.0, 0.0];
+    let mut demo = Demo(Vec::new());
+    for tick in 0..4 {
+        hidden_payload(&mut demo, 13, &record(40 + tick, ends, 0));
+        hidden_payload(&mut demo, 0, &record(200, [0.0; 3], tick));
+    }
+    hidden_payload(
+        &mut demo,
+        13,
+        &[record(40, ends, 0), vec![1, 2, 3]].concat(),
+    );
+    let off_grid = [f32::from_bits(0x3bb4_0001), 0.0, 0.0];
+    hidden_payload(&mut demo, 13, &record(40, off_grid, 0));
+    let prefix = record(41, ends, 13);
+    hidden_payload(&mut demo, 13, &prefix[..prefix.len() - 1]);
+    hidden_payload(&mut demo, 13, &record(41, ends, 0));
+    demo.0
+}
+
+/// The size tie is stored, the one-byte win coded; the modes demo has these segments.
+#[test]
+fn section_3_vectors_cut_as_specified() -> anyhow::Result<()> {
+    let [tie, win] = size_demos();
+    let tie_file = crate::encode(&tie, 1)?;
+    assert_eq!((tie.len(), stored_len(&tie_file)?), (9, 9));
+    let win_file = crate::encode(&win, 1)?;
+    assert_eq!((win.len(), stored_len(&win_file)?), (10, 0));
+    assert_eq!(parts(&win_file)?.segments[0].len(), SEGMENT_FIELDS_SIZE + 9);
+    let demo = modes_demo();
+    let file = crate::encode(&demo, 1)?;
+    let modes: Vec<Option<u8>> = parts(&file)?
+        .segments
+        .iter()
+        .map(|segment| {
+            let raw_len = parse_segment_header(segment)?.raw_len() as usize;
+            anyhow::Ok(
+                (segment.len() < SEGMENT_FIELDS_SIZE + raw_len)
+                    .then(|| segment[SEGMENT_FIELDS_SIZE]),
+            )
+        })
+        .collect::<anyhow::Result<_>>()?;
+    assert_eq!(modes, [None, None, Some(1), Some(2), Some(0)]);
+    for demo in [demo, payloads_demo(), layouts_demo(), hidden_demo()] {
+        let file = crate::encode(&demo, 1)?;
+        assert_eq!(crate::decode(&file, 1)?, demo);
+    }
+    Ok(())
+}
+
+/// None without the sample8 demos.
+fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
+    let Some(duel) = duel() else {
         return Ok(None);
     };
+    // sample8 lacks the stratified demo: its first bytes are then those the committed
+    // vector decodes to, which `vectors_decode` checks against the manifest
+    let fte = match sample("03fc8ec2603c3862cbc64fd746adf4a662921951fbb189c666f6cc84d85c1673") {
+        Some(demo) => demo[..300_000].to_vec(),
+        None => crate::decode(&std::fs::read(dir().join("float-fte.normal.mvdz"))?, 1)?,
+    };
     let mvd1 = mvd1_float_demo();
-    let fte = fte[..300_000].to_vec();
     let mut vectors: Vec<Vector> = Vec::new();
     let mut add = |name: &str, file: Vec<u8>, demo: &[u8], how: &str| {
         vectors.push((name.to_string(), file, Some(demo.to_vec()), how.to_string()));
     };
-    // without the input check: some vectors hold non-demo input
-    let encode_any = |demo: &[u8]| anyhow::Ok(crate::encode::encode_any(demo, 1)?);
+    let encode_any = |demo: &[u8]| anyhow::Ok(crate::encode(demo, 1)?);
     let duel_source = "duel = sample8 demo 3fe477dc...1416";
     add(
         "duel.normal.mvdz",
@@ -1187,27 +1113,14 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "random.normal.mvdz",
         encode_any(&random)?,
         &random,
-        "3000 random bytes (no frame: all tail), written by the unchecked entry point: rule 1 refuses them",
+        "3000 random bytes",
     );
     let framed = synthetic(&[(1, "{\"a\":"), (0, "1}")], false);
-    add(
-        "framed-as-tail.mvdz",
-        all_tail(&framed)?,
-        &framed,
-        "synthetic demo with demoinfo, forced to all tail (the encoder's fallback layout), models counted from the tail tokens only",
-    );
     add(
         "framed-as-stored.mvdz",
         all_stored(&framed),
         &framed,
-        "the same demo, forced to a stored segment (the encoder's last fallback), no models",
-    );
-    let (escape_walks_on, two_nops) = escape_walks_on()?;
-    add(
-        "escape-walks-on.mvdz",
-        escape_walks_on,
-        &two_nops,
-        "one frame of two svc_nop, the first as an escape of 1 byte, the second walked with its length of 0 (FORMAT.md 4.5): no encoder here writes it",
+        "synthetic demo forced to a stored segment",
     );
     add("empty.normal.mvdz", encode_any(b"")?, b"", "an empty demo");
     let usercmd = usercmd_demo();
@@ -1229,14 +1142,14 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "commands.normal.mvdz",
         encode_any(&commands)?,
         &commands,
-        "synthetic demo with every frame type, every command of the sizer, the playerinfo, packet-entity, sound and temp-entity forms, then FTE entity extensions",
+        "synthetic demo with every frame type, known and opaque commands, the playerinfo, packet-entity, sound and temp-entity forms, then FTE entity extensions",
     );
     let protocol_change = protocol_change_demo();
     add(
         "protocol-change.normal.mvdz",
         encode_any(&protocol_change)?,
         &protocol_change,
-        "synthetic demo whose second segment announces an MVD1 extension no rule reads: later segments start from the changed protocol (rule 3)",
+        "synthetic demo whose third segment announces a change to MVD1 float coordinates",
     );
     let two_matches = two_matches_demo();
     add(
@@ -1250,28 +1163,142 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "width-switch.normal.mvdz",
         encode_any(&width_switch)?,
         &width_switch,
-        "synthetic demo of three matches in one segment: 16-bit coordinates, float (MVD1), 16-bit again, then a sound before the player's next origin",
+        "synthetic demo of three matches with mode changes, 16-bit coordinates, float (MVD1), 16-bit again, then a sound before the player's next origin",
     );
     let truncated_match = truncated_match_demo();
     add(
         "truncated-match.normal.mvdz",
         encode_any(&truncated_match)?,
         &truncated_match,
-        "synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (rule 2)",
+        "synthetic demo of a match cut off inside its last frame, then whole matches: the frames are walked again after the break (section 3)",
     );
     let oversized = oversized_frame_demo();
     add(
         "oversized-frame.normal.mvdz",
         encode_any(&oversized)?,
         &oversized,
-        "synthetic demo with a 1.5 MiB frame of nops: it is cut every 2^20 bytes and the frames go on after it (rule 2)",
+        "synthetic demo with 384 KiB of nops in one frame, cut at 256 KiB, then more frames (section 3)",
     );
     let entity_words = entity_words_demo();
     add(
         "entity-words.normal.mvdz",
         encode_any(&entity_words)?,
         &entity_words,
-        "synthetic demo with a packet of 120000 entity words, three ENTITY_GAP blob bytes per word",
+        "synthetic demo with a packet of 120000 entity words, in descending order",
+    );
+    for (name, has_frames_before, bad_count, how) in [
+        (
+            "bad-frame-middle",
+            true,
+            1,
+            "a player info cut short between good frames: a suffix (section 5.3)",
+        ),
+        (
+            "bad-frame-first",
+            false,
+            1,
+            "a player info cut short first, then good frames",
+        ),
+        (
+            "bad-frame-run",
+            true,
+            3,
+            "three frames with a player info cut short between good ones",
+        ),
+    ] {
+        let demo = bad_frames_demo(has_frames_before, bad_count);
+        add(
+            &format!("{name}.normal.mvdz"),
+            encode_any(&demo)?,
+            &demo,
+            how,
+        );
+    }
+    let avoided = avoided_failures_demo();
+    add(
+        "avoided-failures.normal.mvdz",
+        encode_any(&avoided)?,
+        &avoided,
+        "commands whose bodies end past their payload or fail a test, among them 23 and 3 at a payload end: suffixes (section 5.3)",
+    );
+    let mut stored_frame = Demo(Vec::new());
+    stored_frame.frame(100, 6, &[2, 1, 2, 3]);
+    add(
+        "stored-frame.normal.mvdz",
+        encode_any(&stored_frame.0)?,
+        &stored_frame.0,
+        "one frame that codes longer than it is: stored, with its duration (section 3.2)",
+    );
+    let mut type1 = mvd1;
+    type1[1] = 1;
+    add(
+        "announce-type1.normal.mvdz",
+        encode_any(&type1)?,
+        &type1,
+        "float-mvd1 with its server data in a frame of type 1 (section 3.2)",
+    );
+    for (name, demo, how) in resync_demos() {
+        add(name, encode_any(&demo)?, &demo, how);
+    }
+    let slow = slow_row_demo();
+    add(
+        "slow-row.normal.mvdz",
+        encode_any(&slow)?,
+        &slow,
+        "one 256 KiB frame whose plain bytes fill a row of 256 symbols and then hit its last one: slow to decode",
+    );
+    let [tie, win] = size_demos();
+    add(
+        "size-tie.normal.mvdz",
+        encode_any(&tie)?,
+        &tie,
+        "a frame of 9 bytes whose mode and range bytes are 9: stored (section 3.2)",
+    );
+    add(
+        "size-win.normal.mvdz",
+        encode_any(&win)?,
+        &win,
+        "a frame of 10 bytes whose mode and range bytes are 9: coded (section 3.2)",
+    );
+    for (name, demo, how) in [
+        (
+            "modes.normal.mvdz",
+            modes_demo(),
+            "announcements: type 249 with flags 28 before MVD1 (stored), zeros with a skipped FTEX one, mode 1 frames with i32 extremes, MVD1 then FTEX, FTEX then MVD1, no 28, bare 28 (sections 3.1, 3.2)",
+        ),
+        (
+            "payloads.normal.mvdz",
+            payloads_demo(),
+            "empty ordinary and hidden payloads, command bytes 0 and 255, commands 24, 27, 28, then 37, 23, 48 and 47 cut short after a command that fits (section 5.3)",
+        ),
+        (
+            "layouts.normal.mvdz",
+            layouts_demo(),
+            "a player twice in a frame, a clamped interval, a timed kind 2 frame, player 255 and stat 255, model bits in both entity flag bytes, sound source 600 for entity 88, sounds and beams from 32 and 33 (section 7)",
+        ),
+        (
+            "hidden.normal.mvdz",
+            hidden_demo(),
+            "usercmd records: then a suffix, 28 bytes at a payload end, players 40 and 200, grid ends, the word 0x3BB40001 (section 7.4)",
+        ),
+    ] {
+        add(name, encode_any(&demo)?, &demo, how);
+    }
+    let escapes_cut = cut_again(&escapes)?;
+    add(
+        "escapes.cut.mvdz",
+        escapes_cut,
+        &escapes,
+        "escapes coded as three parts, the second stored: other cuts than the encoder's",
+    );
+    let mut claims = parts(&encode_any(&commands)?)?;
+    claims.segments[0][4] ^= 1;
+    claims.trailer = Trailer::new(claims.trailer.size(), 1, claims.trailer.crc32(), [0; 32]);
+    add(
+        "claims.mvdz",
+        claims.build(),
+        &commands,
+        "commands with a wrong segment duration, trailer duration and SHA-256: not checked (section 8)",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))
@@ -1295,7 +1322,7 @@ fn vectors_reproduce() -> anyhow::Result<()> {
             }
         }
         let mut manifest_text = String::from(
-            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md 7), in its own words.\n",
+            "# file\tdecoded_sha256 or \"error: <message>\"\tdecoded_size\thow it was made\n# Valid files must decode to the SHA-256; hostile files must be refused. The message is the reference's: another decoder should report the same category (the Error variants; FORMAT.md), in its own words.\n# Files named *.normal.* are exact encoder output: an encoder must write them byte for byte. The other valid files are made by hand.\n",
         );
         for (name, file, demo, how) in &vectors {
             std::fs::write(dir().join(name), file)?;
@@ -1325,57 +1352,5 @@ fn vectors_reproduce() -> anyhow::Result<()> {
             "{name}: the encoder no longer reproduces the committed vector"
         );
     }
-    Ok(())
-}
-
-/// The canonical parse (FORMAT.md 8) on fixed inputs, for an encoder in another
-/// language to check its parser before it compares whole files.
-fn lz_tokens_text() -> String {
-    use crate::lz::Token;
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut noise = |bound: u64| (rng.next() % bound) as u8;
-    // the fifth byte differs each time: only a chain longer than the limit finds the first
-    let mut over_the_chain_limit = Vec::new();
-    for occurrence in 0..40u8 {
-        over_the_chain_limit.extend_from_slice(b"wxyz");
-        over_the_chain_limit.push(b'0' + occurrence);
-    }
-    over_the_chain_limit.extend_from_slice(b"wxyz0");
-    let few_symbols: Vec<u8> = (0..400).map(|_| b'a' + noise(3)).collect();
-    let mut inputs: Vec<Vec<u8>> = [
-        &b"abc"[..],
-        b"abcXabc",
-        b"abcdXabcdYabcd",
-        b"aaaaaaaaaa",
-        b"\\name\\alice\\team\\red\\name\\bob\\team\\red\\name\\alice\\team\\blue",
-    ]
-    .map(<[u8]>::to_vec)
-    .to_vec();
-    inputs.push(over_the_chain_limit);
-    inputs.push(few_symbols);
-    let mut text = String::from(
-        "# input as hex\ttokens: L<byte as hex> for a literal, M<length>,<distance> for a match\n",
-    );
-    for input in inputs {
-        let tokens: Vec<String> = crate::lz::parse(&input)
-            .into_iter()
-            .map(|token| match token {
-                Token::Literal(byte) => format!("L{byte:02x}"),
-                Token::Match { len, distance } => format!("M{len},{distance}"),
-            })
-            .collect();
-        let _ = writeln!(text, "{}\t{}", hex(&input), tokens.join(" "));
-    }
-    text
-}
-
-#[test]
-fn lz_tokens_reproduce() -> anyhow::Result<()> {
-    let path = dir().join("lz-tokens.tsv");
-    if std::env::var_os("MVDZ_WRITE_VECTORS").is_some() {
-        std::fs::write(&path, lz_tokens_text())?;
-        return Ok(());
-    }
-    assert_eq!(std::fs::read_to_string(&path)?, lz_tokens_text());
     Ok(())
 }

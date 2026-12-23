@@ -3,35 +3,36 @@
 > Lossless compression of QuakeWorld MVD demos
 
 - **Small**: a fifth of the raw demo, a third of its gzip.
-- **Lossless**: exact original bytes, checked by CRC-32.
+- **Lossless**: exact original bytes, checked by a CRC-32 per segment.
 - **Streaming**: decodes in order as it arrives, segments in parallel.
-- **Self-describing**: size, duration and SHA-256 in a 60-byte header.
+- **Self-describing**: size, duration, CRC-32 and SHA-256 in a 56-byte trailer.
 - **Low memory**: never holds the whole demo.
 - **Specified**: [FORMAT.md](FORMAT.md), with test vectors in `vectors/`.
 - **Implementations**: [Rust](mvdz_rust/README.md), [Go](mvdz_go/README.md), [C](mvdz_c/README.md).
 
-**Status: 1.0.0-rc.4, a release candidate for comments.**
+**Status: a release candidate for comments; the format is not frozen.**
 
 ## How it works
 
-1. Cut the demo into segments of about 256 KiB.
-2. Walk each segment command by command and put every field in its own stream.
+1. Cut the demo into segments of whole frames, at most 256 KiB.
+2. Walk each segment command by command, in demo order.
 3. Replace positions and angles by their difference from a prediction.
-4. Code the streams with rANS, under models stored once per file.
-5. Code every other byte as LZ77 tokens under the same models.
-6. Store what does not parse as it is.
+4. Code every byte with one adaptive range coder: under its context, else
+   its field, else as eight bits. The models start empty in each segment.
+5. Store what does not parse, or does not shrink, as it is.
 
 ## Ratios and speeds
 
-Details in [BENCHMARKS.md](BENCHMARKS.md).
+44 sample demos (170.7 MB), one process per demo, the Rust tool; details in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 | format       | size / raw | decode   |
 | ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.19       | 97 MB/s  |
-| mvdz, `-j 4` | 0.19       | 237 MB/s |
-| gzip -9      | 0.57       | 194 MB/s |
-| xz -9e       | 0.43       | 56 MB/s  |
-| zstd -19     | 0.51       | 508 MB/s |
+| mvdz, `-j 1` | 0.21       | 24 MB/s  |
+| mvdz, `-j 4` | 0.21       | 45 MB/s  |
+| gzip -9      | 0.59       | 92 MB/s  |
+| xz -9        | 0.44       | 31 MB/s  |
+| zstd -19     | 0.52       | 124 MB/s |
 
 ## Implementations
 
@@ -39,17 +40,17 @@ Details in [BENCHMARKS.md](BENCHMARKS.md).
 | --------------------------- | ------ | ------ |
 | [Rust](mvdz_rust/README.md) | yes    | yes    |
 | [Go](mvdz_go/README.md)     | yes    | yes    |
-| [C](mvdz_c/README.md)       | no     | yes    |
+| [C](mvdz_c/README.md)       | yes    | yes    |
 
 ## FAQ
 
 **Q1. Why not just compress the `.mvd` with zstd or xz?**
 
-On the same stratified sample, `zstd -19` gives 0.51 of raw and `xz -9e`
-0.43, against 0.19 for mvdz: mvdz files are about 2.6 times smaller than
-zstd -19 and 2.2 times smaller than xz -9e ([BENCHMARKS.md](BENCHMARKS.md)).
-A general-purpose compressor sees bytes; mvdz parses the demo, puts each
-field in its own stream and codes positions and angles as residuals against
+On the 44 sample demos, `zstd -19` gives 0.52 of raw and `xz -9` 0.44,
+against 0.21 for mvdz: mvdz files are about 2.5 times smaller than zstd -19
+and 2.1 times smaller than xz -9 ([BENCHMARKS.md](BENCHMARKS.md)).
+A general-purpose compressor sees bytes; mvdz parses the demo, codes each
+field under its own model and codes positions and angles as residuals against
 predictions. The container also gives decoding in order as the file arrives,
 segments that decode on their own, and the demo's size, duration and
 identity hash without decoding.

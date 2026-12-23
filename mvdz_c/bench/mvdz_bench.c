@@ -1,5 +1,5 @@
-/* Decodes a file with the library, file to file, for scripts/bench_cli.sh and
- * make test-demos. Usage: mvdz_bench decompress [-j N] INPUT OUTPUT (-j is ignored:
+/* Encodes or decodes a file with the library, file to file, for scripts/bench_cli.sh and
+ * make test-demos. Usage: mvdz_bench compress|decompress [-j N] INPUT OUTPUT (-j is ignored:
  * one thread) */
 #include "../mvdz.h"
 
@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static size_t read_file(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_file(void *context, uint8_t *buffer, size_t len);
 static bool write_segment(void *context, const uint8_t *segment, size_t segment_len);
 
 int main(int argument_count, char **arguments) {
@@ -16,10 +16,11 @@ int main(int argument_count, char **arguments) {
     if (has_threads) {
         first_path = 4;
     }
-    bool is_usage_valid =
-        argument_count == first_path + 2 && strcmp(arguments[1], "decompress") == 0;
+    bool is_compress = argument_count > 1 && strcmp(arguments[1], "compress") == 0;
+    bool is_decompress = argument_count > 1 && strcmp(arguments[1], "decompress") == 0;
+    bool is_usage_valid = argument_count == first_path + 2 && (is_compress || is_decompress);
     if (!is_usage_valid) {
-        fprintf(stderr, "usage: mvdz_bench decompress [-j N] INPUT OUTPUT\n");
+        fprintf(stderr, "usage: mvdz_bench compress|decompress [-j N] INPUT OUTPUT\n");
         return 2;
     }
     const char *input_path = arguments[first_path];
@@ -36,7 +37,8 @@ int main(int argument_count, char **arguments) {
         fclose(input);
         return 1;
     }
-    mvdz_error error = mvdz_decode(read_file, input, write_segment, output, 0);
+    mvdz_error error = is_compress ? mvdz_encode(read_file, input, write_segment, output)
+                                   : mvdz_decode(read_file, input, write_segment, output);
     bool is_read = ferror(input) == 0;
     fclose(input);
     bool is_closed = fclose(output) == 0;
@@ -56,8 +58,9 @@ int main(int argument_count, char **arguments) {
     return 0;
 }
 
-static size_t read_file(void *context, uint8_t *buffer, size_t len) {
-    return fread(buffer, 1, len, context);
+static ptrdiff_t read_file(void *context, uint8_t *buffer, size_t len) {
+    size_t count = fread(buffer, 1, len, context);
+    return ferror(context) ? -1 : (ptrdiff_t)count;
 }
 
 static bool write_segment(void *context, const uint8_t *segment, size_t segment_len) {

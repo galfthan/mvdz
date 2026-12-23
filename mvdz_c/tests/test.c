@@ -4,8 +4,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-
-#include "sha256.c"
+#include <time.h>
 
 enum { MAX_LINE_LEN = 1024, HEX_SHA256_SIZE = 2 * SHA256_SIZE + 1 };
 
@@ -19,28 +18,34 @@ typedef struct bytes_input {
     const uint8_t *data;
     size_t len;
     size_t position;
+    size_t max_read_len; /* 0: no limit */
 } bytes_input;
 
 static int failure_count;
 
 static void test_crc32_check_value(void);
 static void test_sha256(void);
-static void test_residual_bucket(void);
-static void test_quantized_weight(void);
-static void test_normalize(void);
-static void test_div_round(void);
+static void test_bucket(void);
+static void test_sign_extend(void);
 static void test_grid_angles(void);
-static void test_header(const char *vectors_directory);
-static void test_not_mvdz(void);
+static void test_range_coder(void);
+static void test_header(void);
 static void test_vectors(const char *vectors_directory);
 static void test_vector(const char *vectors_directory, char *line);
-static void test_decode_memory_limit(const char *vectors_directory);
 static void test_decode_stops(const char *vectors_directory);
 static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t *file,
                                size_t file_len);
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len);
-static bool collect_segment(void *context, const uint8_t *segment, size_t segment_len);
-static bool refuse_segment(void *context, const uint8_t *segment, size_t segment_len);
+static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
+                        const file_bytes *file);
+static void test_encode_stops(void);
+static void test_short_reads(const char *vectors_directory);
+static void test_read_errors(void);
+static void test_slow_row(const char *vectors_directory);
+static ptrdiff_t read_failing(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_too_much(void *context, uint8_t *buffer, size_t len);
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len);
+static bool collect_segment(void *context, const uint8_t *bytes, size_t len);
+static bool refuse_segment(void *context, const uint8_t *bytes, size_t len);
 static void expect(bool is_passing, const char *format, ...);
 static file_bytes read_file(const char *directory, const char *name);
 static void hex_sha256(const uint8_t *data, size_t len, char *hex);
@@ -50,16 +55,17 @@ int main(int argument_count, char **arguments) {
     const char *vectors_directory = argument_count > 1 ? arguments[1] : "../vectors";
     test_crc32_check_value();
     test_sha256();
-    test_residual_bucket();
-    test_quantized_weight();
-    test_normalize();
-    test_div_round();
+    test_bucket();
+    test_sign_extend();
     test_grid_angles();
-    test_header(vectors_directory);
-    test_not_mvdz();
+    test_range_coder();
+    test_header();
     test_vectors(vectors_directory);
-    test_decode_memory_limit(vectors_directory);
     test_decode_stops(vectors_directory);
+    test_encode_stops();
+    test_short_reads(vectors_directory);
+    test_read_errors();
+    test_slow_row(vectors_directory);
     if (failure_count != 0) {
         printf("FAILED: %d\n", failure_count);
         return 1;
@@ -70,18 +76,13 @@ int main(int argument_count, char **arguments) {
 
 /* FORMAT.md 1 */
 static void test_crc32_check_value(void) {
+    crc32_tables tables;
+    new_crc32_tables(&tables);
     const uint8_t digits[] = "123456789";
-    uint32_t whole = crc32_update(0, digits, 9);
-    uint32_t in_parts = crc32_update(crc32_update(0, digits, 4), digits + 4, 5);
+    uint32_t whole = crc32_update(&tables, 0, digits, 9);
+    uint32_t in_parts = crc32_update(&tables, crc32_update(&tables, 0, digits, 4), digits + 4, 5);
     expect(whole == 0xCBF43926, "crc32: got %#x", (unsigned)whole);
     expect(in_parts == whole, "crc32 in parts: got %#x", (unsigned)in_parts);
-    for (uint32_t first_len = 0; first_len <= 9; first_len++) {
-        uint32_t combined =
-            crc32_combine(crc32_update(0, digits, first_len),
-                          crc32_update(0, digits + first_len, 9 - first_len), 9 - first_len);
-        expect(combined == whole, "crc32_combine at %u: got %#x", (unsigned)first_len,
-               (unsigned)combined);
-    }
 }
 
 static void test_sha256(void) {
@@ -105,97 +106,29 @@ static void test_sha256(void) {
     }
 }
 
-static void test_residual_bucket(void) {
+/* FORMAT.md 4.3 */
+static void test_bucket(void) {
     static const struct {
         int32_t value;
         uint32_t expected;
-    } cases[] = {
-        {0, 0}, {1, 1},     {-1, 2},   {2, 3},          {3, 3},           {-3, 4},
-        {4, 5}, {-128, 16}, {127, 13}, {INT32_MAX, 61}, {-INT32_MAX, 62}, {INT32_MIN, 64},
-    };
+    } cases[] = {{0, 0}, {1, 1},  {-1, 2},         {2, 3},
+                 {3, 3}, {-4, 6}, {INT32_MAX, 61}, {INT32_MIN, 64}};
     for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        uint32_t bucket = residual_bucket(cases[index].value);
-        expect(bucket == cases[index].expected, "residual_bucket(%d) = %u, want %u",
-               (int)cases[index].value, (unsigned)bucket, (unsigned)cases[index].expected);
+        uint32_t got = bucket(cases[index].value);
+        expect(got == cases[index].expected, "bucket(%ld) = %u", (long)cases[index].value,
+               (unsigned)got);
     }
 }
 
-static void test_quantized_weight(void) {
-    static const struct {
-        uint32_t quantized;
-        uint64_t expected;
-    } cases[] = {
-        {0, 0},
-        {1, 65536},
-        {2, 92682},
-        {3, 131072},
-        {4, 185364},
-        {64, UINT64_C(92682) << 31},
-        {MAX_QUANTIZED, UINT64_C(1) << 48},
-    };
-    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        uint64_t weight = quantized_weight(cases[index].quantized);
-        expect(weight == cases[index].expected, "quantized_weight(%u) = %llu",
-               (unsigned)cases[index].quantized, (unsigned long long)weight);
-    }
+static void test_sign_extend(void) {
+    expect(sign_extend(0xffff, 16) == -1, "sign_extend(0xffff, 16)");
+    expect(sign_extend(0x17fff, 16) == 32767, "sign_extend(0x17fff, 16)");
+    expect(sign_extend(0x80, 8) == -128, "sign_extend(0x80, 8)");
+    expect(sign_extend(UINT32_C(0x80000000), 32) == INT32_MIN, "sign_extend(2^31, 32)");
+    expect(difference(1, 65535, 2) == 2, "difference(1, 65535, 2)");
 }
 
-static void test_normalize(void) {
-    static const struct {
-        const char *name;
-        uint32_t count;
-        uint64_t weights[4];
-        int32_t expected[4];
-    } cases[] = {
-        {"absent", 3, {0, 0, 0}, {0, 0, 0}},
-        {"single", 3, {0, 7, 0}, {0, 4096, 0}},
-        {"exact", 3, {1, 1, 2}, {1024, 1024, 2048}},
-        {"remainder to the first largest", 3, {1, 1, 1}, {1366, 1365, 1365}},
-        {"largest pays for the floors of 1", 4, {UINT64_C(1) << 40, 1, 1, 0}, {4094, 1, 1, 0}},
-        {"largest weights", 2, {UINT64_C(1) << 48, UINT64_C(1) << 48}, {2048, 2048}},
-    };
-    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        int32_t frequencies[4];
-        normalize(cases[index].weights, cases[index].count, FREQUENCY_TOTAL, frequencies);
-        bool is_equal = memcmp(frequencies, cases[index].expected,
-                               cases[index].count * sizeof frequencies[0]) == 0;
-        expect(is_equal, "normalize: %s", cases[index].name);
-    }
-
-    /* 256 present symbols with one dominant: the floors of 1 take the sum over 4096. */
-    uint64_t weights[STRUCTURAL_ALPHABET_SIZE];
-    for (uint32_t symbol = 0; symbol < STRUCTURAL_ALPHABET_SIZE; symbol++) {
-        weights[symbol] = 1;
-    }
-    weights[9] = UINT64_C(1) << 50;
-    int32_t frequencies[STRUCTURAL_ALPHABET_SIZE];
-    normalize(weights, STRUCTURAL_ALPHABET_SIZE, FREQUENCY_TOTAL, frequencies);
-    expect(frequencies[9] == 4096 - 255 && frequencies[0] == 1,
-           "normalize: dominant: got %d and %d", (int)frequencies[9], (int)frequencies[0]);
-}
-
-static void test_div_round(void) {
-    static const struct {
-        int32_t dividend;
-        int32_t divisor;
-        int32_t expected;
-    } cases[] = {
-        {7, 2, 4},
-        {-7, 2, -4},
-        {5, 3, 2},
-        {-5, 3, -2},
-        {4, 3, 1},
-        {0, 5, 0},
-        {-(1 << 30), 32767, -32769},
-    };
-    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        int32_t quotient = div_round(cases[index].dividend, cases[index].divisor);
-        expect(quotient == cases[index].expected, "div_round(%d, %d) = %d, want %d",
-               (int)cases[index].dividend, (int)cases[index].divisor, (int)quotient,
-               (int)cases[index].expected);
-    }
-}
-
+/* FORMAT.md 7.4 */
 static void test_grid_angles(void) {
     /* 0.0, 45/8192, 91 * 45/8192, 45.0, 90.0, 32767 * 45/8192, -180.0, -45/8192 */
     static const struct {
@@ -212,41 +145,79 @@ static void test_grid_angles(void) {
         {0xffff, 0xbbb40000},
     };
     for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        uint32_t angle_bits = grid_to_float32_bits(cases[index].grid);
-        expect(angle_bits == cases[index].expected, "grid_to_float32_bits(%u) = %#x, want %#x",
-               (unsigned)cases[index].grid, (unsigned)angle_bits, (unsigned)cases[index].expected);
+        uint32_t bits = grid_to_f32_bits(cases[index].grid);
+        expect(bits == cases[index].expected, "grid_to_f32_bits(%u) = %#x, want %#x",
+               (unsigned)cases[index].grid, (unsigned)bits, (unsigned)cases[index].expected);
+        uint16_t grid = 0;
+        expect(grid_from_f32_bits(bits, &grid) && grid == cases[index].grid,
+               "grid_from_f32_bits(%#x) = %u", (unsigned)bits, (unsigned)grid);
+    }
+    /* -0.0, 1.0, NaN and +180 are off the grid */
+    static const uint32_t off_grid[] = {0x80000000, 0x3f800000, 0x7fc00000, 0x43340000};
+    for (size_t index = 0; index < sizeof off_grid / sizeof off_grid[0]; index++) {
+        uint16_t grid;
+        expect(!grid_from_f32_bits(off_grid[index], &grid), "grid_from_f32_bits(%#x)",
+               (unsigned)off_grid[index]);
     }
 }
 
-static void test_header(const char *vectors_directory) {
-    file_bytes file = read_file(vectors_directory, "float-mvd1.normal.mvdz");
-    mvdz_header header;
-    mvdz_error error = parse_header(file.data, file.len, &header);
-    expect(error.kind == MVDZ_OK && header.size == 8435, "header: kind %d, size %llu",
-           (int)error.kind, (unsigned long long)header.size);
-    /* the header's SHA-256 is of the demo */
-    uint8_t *demo;
-    size_t demo_size;
-    error = decode_whole(&demo, &demo_size, file.data, file.len);
-    uint8_t digest[SHA256_SIZE];
-    sha256(demo, demo_size, digest);
-    expect(error.kind == MVDZ_OK && memcmp(digest, header.sha256, SHA256_SIZE) == 0,
-           "header: SHA-256");
-    free(demo);
-    free(file.data);
+/* FORMAT.md 4: an empty row escapes to eight bits; the byte is then a hit. */
+static void test_range_coder(void) {
+    static const uint8_t zeros[5] = {0, 0, 0, 0, 0};
+    range_coder coder;
+    mvdz_error error = new_range_coder(&coder);
+    expect(error.kind == MVDZ_OK, "new_range_coder");
+    if (error.kind != MVDZ_OK) {
+        free_range_coder(&coder);
+        return;
+    }
+    uint8_t first = 1;
+    uint8_t second = 1;
+    error = range_coder_start(&coder, zeros, 3);
+    expect(error.kind == MVDZ_CORRUPT && strcmp(error.message, "range state") == 0,
+           "three state bytes");
+    error = range_coder_start(&coder, zeros, 4);
+    error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &first);
+    expect(error.kind == MVDZ_CORRUPT && strcmp(error.message, "range input") == 0,
+           "a missing byte: %s", error.message != NULL ? error.message : "ok");
+    range_coder_start(&coder, zeros, 5);
+    error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &first);
+    if (error.kind == MVDZ_OK) {
+        error = range_coder_symbol(&coder, FIELD_TIME, 0, 0, &second);
+    }
+    if (error.kind == MVDZ_OK) {
+        error = range_coder_finish(&coder);
+    }
+    expect(error.kind == MVDZ_OK && first == 0 && second == 0, "zeros decode to zeros");
+    error = row_add(&coder.fallback[FIELD_TIME], &coder, 0);
+    expect(error.kind == MVDZ_CORRUPT && strcmp(error.message, "duplicate symbol") == 0,
+           "a byte twice in a row");
+    free_range_coder(&coder);
 }
 
-static void test_not_mvdz(void) {
+/* FORMAT.md 2 and 8 */
+static void test_header(void) {
     static const struct {
         const char *file;
         size_t len;
-    } cases[] = {{"", 0}, {"MVD", 3}, {"MVDX\x02\x00\x00\x00", 8}, {"\x1f\x8b\x08\x00", 4}};
+        mvdz_error_kind kind;
+    } cases[] = {
+        {"", 0, MVDZ_NOT_MVDZ},
+        {"MVD", 3, MVDZ_NOT_MVDZ},
+        {"MVDX\x01\x00\x00\x00", 8, MVDZ_NOT_MVDZ},
+        {"\x1f\x8b\x08\x00", 4, MVDZ_NOT_MVDZ},
+        {"MVDZ", 4, MVDZ_CORRUPT},
+        {"MVDZ\x01\x00\x00", 7, MVDZ_CORRUPT},
+        {"MVDZ\x02\x00\x00\x00", 8, MVDZ_UNSUPPORTED_VERSION},
+        {"MVDZ\x01\x00\x00\x01", 8, MVDZ_UNSUPPORTED_VERSION},
+        {"MVDZ\x01\x00\x00\x00", 8, MVDZ_CORRUPT},
+    };
     for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
         uint8_t *demo;
         size_t demo_size;
         mvdz_error error =
             decode_whole(&demo, &demo_size, (const uint8_t *)cases[index].file, cases[index].len);
-        expect(error.kind == MVDZ_NOT_MVDZ && demo == NULL, "not MVDZ, case %d: kind %d",
+        expect(error.kind == cases[index].kind && demo == NULL, "header case %d: kind %d",
                (int)index, (int)error.kind);
     }
 }
@@ -272,7 +243,7 @@ static void test_vectors(const char *vectors_directory) {
         }
         line_start = position + 1;
     }
-    expect(vector_count >= 60, "vectors: only %d in the manifest", vector_count);
+    expect(vector_count >= 40, "vectors: only %d in the manifest", vector_count);
     free(manifest.data);
 }
 
@@ -307,39 +278,94 @@ static void test_vector(const char *vectors_directory, char *line) {
         bool is_equal = demo_size == strtoul(size_column, NULL, 10) && strcmp(hex, outcome) == 0;
         expect(is_equal, "%s: got %lu bytes with SHA-256 %s, want %s bytes with %s", name,
                (unsigned long)demo_size, hex, size_column, outcome);
+        test_encode(name, demo, demo_size, &file);
     }
     free(demo);
-    free(file.data);
-}
-
-/* Decoder tables over the limit are refused; the least limit decodes an ordinary file
- * whatever is asked for. */
-static void test_decode_memory_limit(const char *vectors_directory) {
-    file_bytes file = read_file(vectors_directory, "float-mvd1.normal.mvdz");
-    file_bytes collected = {NULL, 0};
-    bytes_input input = {file.data, file.len, 0};
-    mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &collected, 1);
-    expect(error.kind == MVDZ_OK && collected.len == 8435, "a limit of 1 byte: kind %d",
-           (int)error.kind);
-    free(collected.data);
-
-    int call_count = 0;
-    table_memory memory = {0, 1000};
-    bytes_input again = {file.data, file.len, 0};
-    file_reader reader = {read_bytes_from, &again};
-    error = decode_file(reader, refuse_segment, &call_count, &memory);
-    expect(error.kind == MVDZ_MEMORY_LIMIT && call_count == 0, "tables within 1000 bytes: kind %d",
-           (int)error.kind);
     free(file.data);
 }
 
 static void test_decode_stops(const char *vectors_directory) {
     file_bytes file = read_file(vectors_directory, "duel.normal.mvdz");
     int call_count = 0;
-    bytes_input input = {file.data, file.len, 0};
-    mvdz_error error = mvdz_decode(read_bytes_from, &input, refuse_segment, &call_count, 0);
+    bytes_input input = {file.data, file.len, 0, 0};
+    mvdz_error error = mvdz_decode(read_bytes_from, &input, refuse_segment, &call_count);
     expect(error.kind == MVDZ_STOPPED && call_count == 1, "stop: kind %d after %d calls",
            (int)error.kind, call_count);
+    free(file.data);
+}
+
+/* The demo encodes to the vector, but for the hand-made one, and decodes back. */
+static void test_encode(const char *name, const uint8_t *demo, size_t demo_size,
+                        const file_bytes *file) {
+    file_bytes encoded = {NULL, 0};
+    bytes_input input = {demo, demo_size, 0, 0};
+    mvdz_error error = mvdz_encode(read_bytes_from, &input, collect_segment, &encoded);
+    expect(error.kind == MVDZ_OK, "%s: encode: %s", name, error.message);
+    bool is_hand_made = strstr(name, ".normal.") == NULL;
+    bool is_equal = encoded.len == file->len && memcmp(encoded.data, file->data, file->len) == 0;
+    expect(is_hand_made || is_equal, "%s: encoded to %lu bytes, not the %lu of the vector", name,
+           (unsigned long)encoded.len, (unsigned long)file->len);
+    uint8_t *decoded;
+    size_t decoded_size;
+    error = decode_whole(&decoded, &decoded_size, encoded.data, encoded.len);
+    bool is_round_trip = error.kind == MVDZ_OK && decoded_size == demo_size &&
+                         (demo_size == 0 || memcmp(decoded, demo, demo_size) == 0);
+    expect(is_round_trip, "%s: encoded file does not decode back", name);
+    free(decoded);
+    free(encoded.data);
+}
+
+static void test_encode_stops(void) {
+    static const uint8_t demo[10] = {0, 2};
+    int call_count = 0;
+    bytes_input input = {demo, sizeof demo, 0, 0};
+    mvdz_error error = mvdz_encode(read_bytes_from, &input, refuse_segment, &call_count);
+    expect(error.kind == MVDZ_STOPPED && call_count == 1, "encode stop: kind %d after %d calls",
+           (int)error.kind, call_count);
+}
+
+/* Reads of a few bytes give the same demo and file as whole reads. */
+static void test_short_reads(const char *vectors_directory) {
+    file_bytes file = read_file(vectors_directory, "duel.normal.mvdz");
+    file_bytes demo = {NULL, 0};
+    bytes_input input = {file.data, file.len, 0, 7};
+    mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &demo);
+    expect(error.kind == MVDZ_OK && demo.len == 2027927, "short reads: decoded %lu bytes, %s",
+           (unsigned long)demo.len, error.message);
+    file_bytes encoded = {NULL, 0};
+    bytes_input demo_input = {demo.data, demo.len, 0, 1000};
+    error = mvdz_encode(read_bytes_from, &demo_input, collect_segment, &encoded);
+    bool is_equal = encoded.len == file.len && memcmp(encoded.data, file.data, file.len) == 0;
+    expect(error.kind == MVDZ_OK && is_equal, "short reads: encoded %lu bytes, %s",
+           (unsigned long)encoded.len, error.message);
+    free(encoded.data);
+    free(demo.data);
+    free(file.data);
+}
+
+static void test_read_errors(void) {
+    mvdz_read reads[2] = {read_failing, read_too_much};
+    for (uint32_t index = 0; index < 2; index++) {
+        file_bytes output = {NULL, 0};
+        mvdz_error decoded = mvdz_decode(reads[index], NULL, collect_segment, &output);
+        mvdz_error encoded = mvdz_encode(reads[index], NULL, collect_segment, &output);
+        expect(decoded.kind == MVDZ_IO && encoded.kind == MVDZ_IO, "read %u: kinds %d and %d",
+               (unsigned)index, (int)decoded.kind, (int)encoded.kind);
+        free(output.data);
+    }
+}
+
+/* The format bounds work per segment only: a generous bound catches a quadratic decoder. */
+static void test_slow_row(const char *vectors_directory) {
+    file_bytes file = read_file(vectors_directory, "slow-row.normal.mvdz");
+    clock_t start = clock();
+    uint8_t *demo;
+    size_t demo_size;
+    mvdz_error error = decode_whole(&demo, &demo_size, file.data, file.len);
+    double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+    expect(error.kind == MVDZ_OK && demo_size == MAX_RAW_LEN && seconds < 10,
+           "slow row: %lu bytes in %.1f s", (unsigned long)demo_size, seconds);
+    free(demo);
     free(file.data);
 }
 
@@ -347,8 +373,8 @@ static void test_decode_stops(const char *vectors_directory) {
 static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t *file,
                                size_t file_len) {
     file_bytes collected = {NULL, 0};
-    bytes_input input = {file, file_len, 0};
-    mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &collected, 0);
+    bytes_input input = {file, file_len, 0, 0};
+    mvdz_error error = mvdz_decode(read_bytes_from, &input, collect_segment, &collected);
     if (error.kind != MVDZ_OK) {
         free(collected.data);
         collected.data = NULL;
@@ -359,34 +385,50 @@ static mvdz_error decode_whole(uint8_t **demo, size_t *demo_size, const uint8_t 
     return error;
 }
 
-static size_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
+static ptrdiff_t read_bytes_from(void *context, uint8_t *buffer, size_t len) {
     bytes_input *input = context;
     size_t unread = input->len - input->position;
     size_t count = len < unread ? len : unread;
+    if (input->max_read_len != 0 && count > input->max_read_len) {
+        count = input->max_read_len;
+    }
     if (count != 0) {
         memcpy(buffer, input->data + input->position, count);
     }
     input->position += count;
-    return count;
+    return (ptrdiff_t)count;
 }
 
-static bool collect_segment(void *context, const uint8_t *segment, size_t segment_len) {
+static ptrdiff_t read_failing(void *context, uint8_t *buffer, size_t len) {
+    (void)context;
+    (void)buffer;
+    (void)len;
+    return -1;
+}
+
+static ptrdiff_t read_too_much(void *context, uint8_t *buffer, size_t len) {
+    (void)context;
+    memset(buffer, 0, len);
+    return (ptrdiff_t)len + 1;
+}
+
+static bool collect_segment(void *context, const uint8_t *bytes, size_t len) {
     file_bytes *collected = context;
-    uint8_t *data = realloc(collected->data, collected->len + segment_len);
+    uint8_t *data = realloc(collected->data, collected->len + len);
     if (data == NULL) {
         return false;
     }
-    memcpy(data + collected->len, segment, segment_len);
+    memcpy(data + collected->len, bytes, len);
     collected->data = data;
-    collected->len += segment_len;
+    collected->len += len;
     return true;
 }
 
-static bool refuse_segment(void *context, const uint8_t *segment, size_t segment_len) {
+static bool refuse_segment(void *context, const uint8_t *bytes, size_t len) {
     int *call_count = context;
     (*call_count)++;
-    (void)segment;
-    (void)segment_len;
+    (void)bytes;
+    (void)len;
     return false;
 }
 
@@ -432,7 +474,13 @@ static file_bytes read_file(const char *directory, const char *name) {
 
 static void hex_sha256(const uint8_t *data, size_t len, char *hex) {
     uint8_t digest[SHA256_SIZE];
-    sha256(data, len, digest);
+    sha256_hash hash;
+    sha256_start(&hash);
+    if (len != 0) { /* data is NULL for an empty demo */
+        sha256_update(&hash, data, len / 3);
+        sha256_update(&hash, data + len / 3, len - len / 3);
+    }
+    sha256_finish(&hash, digest);
     for (uint32_t index = 0; index < SHA256_SIZE; index++) {
         snprintf(hex + 2 * index, 3, "%02x", (unsigned)digest[index]);
     }

@@ -22,17 +22,17 @@ REPS=${REPS:-3}
 mkdir -p "$W"/mvdz "$W"/mvdz-4t "$W"/xz "$W"/zstd "$W"/gz
 mapfile -t FILES < "$LIST"
 raw=0
-for f in "${FILES[@]}"; do raw=$((raw + $(stat -c %s "$f"))); done
+for f in "${FILES[@]}"; do raw=$((raw + $(stat -L -c %s "$f"))); done
 # compress once (sizes; 4 files at a time); compression timing is the
-# library bench's job
+# job of scripts/bench_tool.sh
 prep() {
   n=$(basename "$1")
   [ -s "$W/mvdz/$n.mvdz" ] || "$MVDZ" compress -j 1 "$1" "$W/mvdz/$n.mvdz"
   [ -s "$W/mvdz-4t/$n.mvdz" ] || cp "$W/mvdz/$n.mvdz" "$W/mvdz-4t/$n.mvdz"
-  [ -s "$W/xz/$n.xz" ] || xz -9 -T1 -c "$1" > "$W/xz/$n.xz"
-  [ -s "$W/zstd/$n.zst" ] || zstd -q -19 -c "$1" > "$W/zstd/$n.zst"
+  [ -s "$W/xz/$n.xz" ] || xz -9 -T1 -c < "$1" > "$W/xz/$n.xz"
+  [ -s "$W/zstd/$n.zst" ] || zstd -q -19 -c < "$1" > "$W/zstd/$n.zst"
   if [ ! -s "$W/gz/$n.gz" ]; then
-    if [ -n "${ARCHIVE:-}" ]; then cp "$ARCHIVE/$n.gz" "$W/gz/$n.gz"; else gzip -9 -c "$1" > "$W/gz/$n.gz"; fi
+    if [ -n "${ARCHIVE:-}" ]; then cp "$ARCHIVE/$n.gz" "$W/gz/$n.gz"; else gzip -9 -c < "$1" > "$W/gz/$n.gz"; fi
   fi
 }
 export -f prep

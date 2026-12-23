@@ -8,13 +8,14 @@ static mvdz_error corrupt(const char *rule) {
     return error;
 }
 
-static mvdz_error memory_limit(const char *message) {
-    mvdz_error error = {MVDZ_MEMORY_LIMIT, message};
+static mvdz_error read_failed(const char *message) {
+    mvdz_error error = {MVDZ_IO, message};
     return error;
 }
 
 static mvdz_error out_of_memory(void) {
-    return memory_limit("out of memory");
+    mvdz_error error = {MVDZ_MEMORY_LIMIT, "out of memory"};
+    return error;
 }
 
 /* A size of 0 allocates a byte: NULL is out of memory only. */
