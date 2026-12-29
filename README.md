@@ -2,18 +2,51 @@
 
 > Lossless compression of QuakeWorld MVD demos
 
-**Release candidate: the format is not frozen. Keep the original `.mvd` files.**
+An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
-## Features
+**Release candidate: the format may change before 1.0. Keep the original `.mvd` files.**
 
-- **Small**: a fifth of the raw demo, a third of its gzip.
-- **Lossless**: the exact original bytes, checked by a CRC-32 per segment.
-- **Streaming**: decodes in order as the file arrives, segments in parallel.
-- **Self-describing**: size, duration and SHA-256 without decoding.
-- **Low memory**: never holds the whole demo.
-- **Specified**: [FORMAT.md](FORMAT.md), with test vectors in `vectors/`.
-- **Implementations**: [Rust](mvdz_rust/README.md), [Go](mvdz_go/README.md)
-  and [C](mvdz_c/README.md), writing identical bytes.
+## Numbers
+
+- Data: 32 demos, 199.5 MB, one process per demo
+- CPU: Intel i5-12400F
+
+| format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
+| --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
+| mvdz -j 4 | 0.19  | 1.0x    | 101 MB/s | 193 MB/s | 15 MiB          | 13 MiB          |
+| xz -T4    | 0.41  | 2.1x    | 4 MB/s   | 47 MB/s  | 229 MiB         | 59 MiB          |
+| zstd -T4  | 0.55  | 2.8x    | 256 MB/s | 553 MB/s | 55 MiB          | 6 MiB           |
+| gzip      | 0.55  | 2.9x    | 25 MB/s  | 148 MB/s | 2 MiB           | 2 MiB           |
+| pigz -p 4 | 0.55  | 2.9x    | 108 MB/s | 243 MB/s | 5 MiB           | 2 MiB           |
+
+Earlier measurements on other hardware: [BENCHMARKS.md](BENCHMARKS.md).
+
+## Design
+
+- **Parsed, not guessed**: the demo is walked command by command; positions and
+  angles are coded as the difference from a prediction.
+- **One coder**: an adaptive range coder, its models empty at each segment start.
+- **Segments**: whole frames, at most 256 KiB, each decodable alone. Decoding
+  streams, runs in parallel and never holds the demo.
+- **Any input**: bytes that do not parse, or do not shrink, are stored as is.
+- **Checked**: CRC-32 per segment and per demo, SHA-256 of the demo in the trailer.
+- **Deterministic**: one demo, one file. The three encoders write the same bytes.
+- **Closed**: no extension points. A reader refuses any version but its own.
+
+### Limits
+
+- One demo per file.
+- Size, duration and SHA-256 are read without decoding, but duration and SHA-256
+  are claims until verified.
+
+## Contents
+
+|                                  |                                                          |
+| -------------------------------- | -------------------------------------------------------- |
+| [FORMAT.md](FORMAT.md)           | the specification, 559 lines; test vectors in `vectors/` |
+| [mvdz_rust](mvdz_rust/README.md) | library and command-line tool, safe code only            |
+| [mvdz_go](mvdz_go/README.md)     | package, standard library only                           |
+| [mvdz_c](mvdz_c/README.md)       | C99 encoder and decoder, no dependencies                 |
 
 ## Usage
 
@@ -26,53 +59,16 @@ mvdz info game.mvdz          # size, duration, CRC-32 and SHA-256 as JSON
 mvdz verify game.mvdz        # every check, including the SHA-256
 ```
 
-Static Linux binaries are on the
-[releases page](https://github.com/galfthan/mvdz/releases).
-
-## Benchmarks
-
-44 sample demos (170.7 MB), the Rust tool, one process per demo; memory is the
-largest decode peak ([BENCHMARKS.md](BENCHMARKS.md)):
-
-| format       | size / raw | decode   | memory |
-| ------------ | ---------- | -------- | ------ |
-| mvdz, `-j 1` | 0.21       | 23 MB/s  | 6 MiB  |
-| mvdz, `-j 4` | 0.21       | 41 MB/s  | 13 MiB |
-| gzip -9      | 0.59       | 81 MB/s  | 2 MiB  |
-| xz -9        | 0.44       | 29 MB/s  | 36 MiB |
-| zstd -19     | 0.52       | 105 MB/s | 12 MiB |
-
-mvdz files are about 2.5 times smaller than `zstd -19` and 2.1 times smaller
-than `xz -9`.
-
-## How it works
-
-A general-purpose compressor sees bytes; mvdz parses the demo.
-
-1. Cut the demo into segments of whole frames, at most 256 KiB.
-2. Walk each segment command by command, in demo order.
-3. Replace positions and angles by their difference from a prediction.
-4. Code every byte with one adaptive range coder: under its context, else
-   its field, else as eight bits. The models start empty in each segment.
-5. Store what does not parse, or does not shrink, as it is.
-
-## Status
-
-The format may change before 1.0, and 1.0 may not read the files of a release
-candidate. It has no extension points and a reader refuses any version but its
-own, so the goal is that 1.0 does not change.
+Static Linux binaries: [releases](https://github.com/galfthan/mvdz/releases).
 
 ## Contributing
 
-Issues and pull requests are welcome on
-[GitHub](https://github.com/galfthan/mvdz/issues), for the release and the
-format alike. Run the checks of the implementation you change (its README; CI
-runs them). Format changes go through FORMAT.md first. Pull requests from
-automated agents without a human author who reviews and answers for them are
-closed. Releases are in [CHANGELOG.md](CHANGELOG.md).
+[Issues and pull requests](https://github.com/galfthan/mvdz/issues) are welcome.
+Format changes go through FORMAT.md first. Pull requests from automated agents
+need a human author who reviews and answers for them.
+Releases: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Every dependency is permissive (MIT, Apache-2.0 or
-BSD), and MIT code links into GPL programs such as the GPL-2 QuakeWorld engines
-and servers.
+MIT ([LICENSE](LICENSE)). Every dependency is MIT, Apache-2.0 or BSD. Links into
+GPL-2 QuakeWorld engines and servers.
