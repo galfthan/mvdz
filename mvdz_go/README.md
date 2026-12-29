@@ -17,7 +17,7 @@ import (
 	"log"
 	"os"
 
-	mvdz "github.com/vikpe/mvdz/mvdz_go"
+	mvdz "github.com/galfthan/mvdz/mvdz_go"
 )
 
 func main() {
@@ -51,7 +51,7 @@ func check(err error) {
 ## API
 
 ```go
-import mvdz "github.com/vikpe/mvdz/mvdz_go"
+import mvdz "github.com/galfthan/mvdz/mvdz_go"
 
 // one pass over any bytes, with a decode check per segment
 type Encoder struct{}
