@@ -217,6 +217,30 @@ fn output_linked_to_input_keeps_the_input() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `prlimit --nproc=1` refuses every new thread.
+#[cfg(target_os = "linux")]
+#[test]
+fn refused_threads_do_not_fail() -> anyhow::Result<()> {
+    let dir = temp_dir("threads")?;
+    let file = dir.join("duel.mvdz");
+    std::fs::write(&file, vector("duel.normal.mvdz")?)?;
+
+    let outcome = Command::new("prlimit")
+        .arg("--nproc=1")
+        .arg(BIN)
+        .arg("decompress")
+        .arg(&file)
+        .output()?;
+
+    assert_eq!(outcome.status.code(), Some(0), "{outcome:?}");
+    assert_eq!(
+        std::fs::read(dir.join("duel.mvd"))?,
+        demo("duel.normal.mvdz")?
+    );
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 /// `claims` has a wrong duration and SHA-256: decompress accepts it, verify does not.
 #[test]
 fn verify_checks_the_claims() -> anyhow::Result<()> {

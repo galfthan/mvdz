@@ -1,5 +1,6 @@
 use crate::error::Result;
 use std::num::NonZeroUsize;
+use std::sync::{Mutex, PoisonError};
 
 const HAS_THREADS: bool = !cfg!(target_family = "wasm");
 
@@ -23,21 +24,38 @@ pub(crate) fn parallel_map<I: Send, T: Send>(
     if items.len() <= 1 || !HAS_THREADS {
         return items.into_iter().map(job).collect();
     }
-    std::thread::scope(|scope| {
-        let job = &job;
-        let workers: Vec<_> = items
-            .into_iter()
-            .map(|item| std::thread::Builder::new().spawn_scoped(scope, move || job(item)))
+
+    let helper_count = items.len() - 1;
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let work = || {
+        let mut results = Vec::new();
+        loop {
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((index, item)) = next else {
+                return results;
+            };
+            results.push((index, job(item)));
+        }
+    };
+
+    // A helper the system refuses leaves its items to the others.
+    let mut results = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (0..helper_count)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
             .collect();
-        workers
-            .into_iter()
-            .map(|worker| {
-                worker?
+        let mut results = work();
+        for helper in helpers {
+            results.extend(
+                helper
                     .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    })
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        results
+    });
+
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 #[cfg(test)]
