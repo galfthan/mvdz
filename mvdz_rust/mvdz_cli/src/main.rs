@@ -97,9 +97,7 @@ fn open_input(path: &str) -> Result<Box<dyn Read>, String> {
     }
 }
 
-/// A regular file is removed again when `write_output` fails, as gzip and zstd do.
-/// ponytail: a failed `-f` overwrite loses the old file and a killed process leaves
-/// a partial one; a temporary file and rename would prevent both.
+/// A regular file gets its name once `write_output` succeeds: no existing file is truncated.
 fn try_write_with(
     path: &str,
     write_output: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
@@ -119,11 +117,14 @@ fn try_write_with(
             .map_err(|error| error.to_string())?;
         return write_output(&mut device).map_err(|error| error.to_string());
     }
-    let mut file = std::fs::File::create(path).map_err(|error| error.to_string())?;
-    write_output(&mut file).map_err(|error| {
-        let _ = std::fs::remove_file(path);
-        error.to_string()
-    })
+    let unfinished = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&unfinished).map_err(|error| error.to_string())?;
+    write_output(&mut file)
+        .and_then(|()| std::fs::rename(&unfinished, path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&unfinished);
+            error.to_string()
+        })
 }
 
 fn has_suffix_ignoring_case(name: &str, suffix: &str) -> bool {
@@ -233,7 +234,6 @@ fn run_job(
     if is_existing_file && !args.should_overwrite {
         return Err(format!("{output} exists (-f overwrites)"));
     }
-    // creating the output would truncate the input
     let is_same_file =
         is_existing_file && std::fs::canonicalize(input).ok() == std::fs::canonicalize(output).ok();
     if is_same_file {
@@ -341,7 +341,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn failed_output_is_removed() -> anyhow::Result<()> {
+    fn failed_output_keeps_the_old_file() -> anyhow::Result<()> {
         let dir = std::env::temp_dir().join(format!("mvdz-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("out");
@@ -350,7 +350,8 @@ mod tests {
         assert_eq!(std::fs::read(&path)?, b"one");
         let failed = try_write_with(name, |_| Err(std::io::Error::other("fill")));
         assert!(failed.is_err());
-        assert!(!path.exists());
+        assert_eq!(std::fs::read(&path)?, b"one");
+        assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
