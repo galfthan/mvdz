@@ -89,7 +89,7 @@ typedef enum mvdz_error_kind {
   written (`MVDZ_INTERNAL` if not).
 - **Threads**: no global state, one thread per call.
 - **Memory**: bounded by the segment size on any input. The sample demos need about
-  4 MiB from `malloc` and 8 KiB of stack.
+  4 MiB from `malloc` and 10 KiB of stack.
 
 ## Build and test
 

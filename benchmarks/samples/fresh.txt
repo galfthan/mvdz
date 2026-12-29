@@ -1,6 +1,6 @@
 # fresh: 100 demos (252 MB raw), the SHA-256 of each raw demo (the hub's demo_sha256).
 # Drawn by the bench reviewer like the holdout, with an independent seed (0xF2E5B).
-# holdout + fresh = "the 300" of BENCHMARKS.md. Sorted here.
+# Sorted here.
 0479fe52ca4579cd6586f1c147b44dad81e34962fac4f5d29591ed451b17e585
 049dd79e4d6b5ac92f8456e5cb3c7aafc734d782f6d574f7f42ad90bab652254
 04de626da298845c0b55723f9842a97e5a3e81aca3cac391a6bd8f79af9d9e4f
