@@ -84,6 +84,18 @@ func TestEncodeInputError(test *testing.T) {
 	}
 }
 
+// A reader that ends early, as a truncated gzip stream does, is not the end of the demo.
+func TestEncodeTruncatedInput(test *testing.T) {
+	input := io.MultiReader(bytes.NewReader(make([]byte, 1000)), &failingReader{io.ErrUnexpectedEOF})
+	var file bytes.Buffer
+	if err := (Encoder{}).Encode(&file, input); !errors.Is(err, io.ErrUnexpectedEOF) {
+		test.Errorf("got %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if _, err := decode(file.Bytes()); err == nil {
+		test.Error("the partial file decodes")
+	}
+}
+
 type failingReader struct {
 	err error
 }

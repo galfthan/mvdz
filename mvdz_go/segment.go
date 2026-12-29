@@ -31,14 +31,14 @@ func (reader *segmentReader) nextSegment() (segment, error) {
 	if reader.window == nil {
 		reader.window = make([]byte, maxRawLen)
 	}
-	if !reader.isEOF && reader.unread < maxRawLen {
-		count, err := io.ReadFull(reader.input, reader.window[reader.unread:])
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+	for !reader.isEOF && reader.unread < maxRawLen {
+		count, err := reader.input.Read(reader.window[reader.unread:])
+		reader.unread += count
+		if err == io.EOF {
 			reader.isEOF = true
 		} else if err != nil {
 			return segment{}, err
 		}
-		reader.unread += count
 	}
 	window := reader.window[:reader.unread]
 	if len(window) == 0 {
