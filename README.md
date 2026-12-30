@@ -66,7 +66,6 @@ Static Linux binaries: [releases](https://github.com/galfthan/mvdz/releases).
 [Issues and pull requests](https://github.com/galfthan/mvdz/issues) are welcome.
 Format changes go through FORMAT.md first. Pull requests from automated agents
 need a human author who reviews and answers for them.
-Releases: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

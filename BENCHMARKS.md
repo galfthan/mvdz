@@ -1,8 +1,7 @@
 # Benchmarks
 
 mvdz at commit 63a332b (FORMAT.md of 560 lines) against general-purpose compressors,
-with the Rust tool; then the Rust, Go and C implementations side by side; then earlier
-formats.
+with the Rust tool; then the Rust, Go and C implementations side by side.
 
 - Ratio: compressed size / raw `.mvd` size.
 - Speed: MB/s of raw demo, MB = 10^6 bytes.
@@ -126,25 +125,6 @@ Peak memory, MiB:
 | compress, 4 threads | 14.3 | 26.5 | - |
 | decompress, 1 thread | 5.8 | 11.5 | 3.3 |
 | decompress, 4 threads | 13.4 | 25.9 | - |
-
-## Against earlier formats
-
-The 44 demos. rc.4 and master (d17dd1b) were measured earlier on the same machine and
-not rebuilt for this document; this format's row is measured as above.
-
-| | rc.4 | master | **this format** |
-|---|---|---|---|
-| FORMAT.md lines | 2,246 | 1,507 | **560** |
-| bytes, 44 demos | 31,817,279 | 31,972,879 | **35,882,920** |
-| compress MB/s, `-j 1` / `-j 4` | 8.0 / 10.0 | 10.5 / 15.7 | **12.0 / 21.7** |
-| decompress MB/s, `-j 1` / `-j 4` | 25.3 / 39.8 | 32.0 / 48.3 | **24.1 / 46.3** |
-| compress peak MiB, `-j 1` / `-j 4` | 227.9 / 237.1 | 15.5 / 22.1 | **6.4 / 14.3** |
-| decompress peak MiB, `-j 1` / `-j 4` | 44.6 / 46.3 | 7.2 / 9.4 | **5.8 / 13.4** |
-
-This format is larger: 12.2 % over master and 12.8 % over rc.4. It was accepted for a
-simpler format. The specification has 560 lines against 1,507. The three libraries
-have 5,532 lines without tests against 11,029 on master, about half, and the C library
-now encodes too. One thread decodes about as fast as rc.4 and slower than master.
 
 ## Reproducing
 

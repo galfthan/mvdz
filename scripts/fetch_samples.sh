@@ -9,7 +9,7 @@
 # Environment: MVDZ_SAMPLES_URL (default https://dev.quake.world/mvdz).
 set -eu
 if [ $# -ne 2 ]; then
-  echo "usage: $0 sample8|sample40|stratified|holdout|fresh|campaign DIR" >&2
+  echo "usage: $0 sample8|sample40|stratified DIR" >&2
   exit 2
 fi
 SET=$1
@@ -17,10 +17,10 @@ DIR=$2
 BASE=${MVDZ_SAMPLES_URL:-https://dev.quake.world/mvdz}
 SAMPLES=$(cd "$(dirname "$0")/../benchmarks/samples" && pwd)
 case $SET in
-  sample8 | sample40 | holdout | fresh | campaign) LIST=$SAMPLES/$SET.txt ;;
+  sample8 | sample40) LIST=$SAMPLES/$SET.txt ;;
   stratified) LIST=$SAMPLES/$SET.tsv ;;
   *)
-    echo "unknown set: $SET (sample8, sample40, stratified, holdout, fresh or campaign)" >&2
+    echo "unknown set: $SET (sample8, sample40 or stratified)" >&2
     exit 2
     ;;
 esac
