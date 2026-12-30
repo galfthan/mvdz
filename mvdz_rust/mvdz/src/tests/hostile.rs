@@ -148,7 +148,7 @@ fn broken_range_or_mode_is_refused() -> anyhow::Result<()> {
     let (_, file) = small_demo_and_file(false)?;
     let base = parts(&file)?;
     let mut edited = base.clone();
-    edited.segments[0][SEGMENT_FIELDS_SIZE] = 3;
+    edited.segments[0][SEGMENT_FIELDS_SIZE] = 6;
     refused(&edited.build(), "mode", is_corrupt);
     let mut edited = base.clone();
     edited.segments[0].truncate(SEGMENT_FIELDS_SIZE + 4);

@@ -870,6 +870,144 @@ fn modes_demo() -> Vec<u8> {
     demo.0
 }
 
+/// One record of section 7.5: the index word, the field bytes with their chain bits, the body.
+fn update_record(number: u16, fields: u32, body: &[u8]) -> Vec<u8> {
+    let mut fields = fields;
+    let mut fields_len = 1;
+    for chain_bit in [23u32, 15, 7] {
+        if fields >> (chain_bit + 1) != 0 {
+            fields |= 1 << chain_bit;
+            fields_len = fields_len.max(chain_bit as usize / 8 + 2);
+        }
+    }
+    [
+        &number.to_le_bytes()[..],
+        &fields.to_le_bytes()[..fields_len],
+        body,
+    ]
+    .concat()
+}
+
+fn update_message(time: f32, records: &[Vec<u8>]) -> Vec<u8> {
+    message(86, &[&time.to_le_bytes(), &records.concat(), &[0, 0]])
+}
+
+/// Entity updates with coordinates of `coord_size` bytes and entity angles of `angle_size`:
+/// a clear; a player with a prediction block and an entity moving for 12 messages; every
+/// field at its long and at its short size; a removal and index 20000.
+fn update_frames(demo: &mut Demo, coord_size: usize, angle_size: usize) {
+    const REMOVE: u16 = 1 << 15;
+    const MOVING: u32 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4;
+    let coord = |value: i32| value.to_le_bytes()[..coord_size].to_vec();
+    let angle = |value: i32, size: usize| value.to_le_bytes()[..size].to_vec();
+    let moving = |step: u8, angle_size: usize| {
+        let step = i32::from(step);
+        [
+            coord(step * 24),
+            coord(-step * 24),
+            coord(16),
+            angle(step * 3, angle_size),
+            angle(0, angle_size),
+            angle(step * 5, angle_size),
+        ]
+        .concat()
+    };
+    demo.frame(
+        13,
+        6,
+        &update_message(1.0, &[REMOVE.to_le_bytes().to_vec()]),
+    );
+    for step in 0..12u8 {
+        let weapon_frame: &[u8] = if step % 2 == 0 {
+            &[5]
+        } else {
+            &[1 << 7 | 5, 1]
+        };
+        let prediction = [
+            &[255][..],
+            &[144, 1, 0, 0, 56, 255, 3],
+            &(i16::from(step) * 40).to_le_bytes(),
+            &(i16::from(step) * -40).to_le_bytes(),
+            &[0, 0, 13],
+            weapon_frame,
+        ]
+        .concat();
+        let player = [moving(step, 2), prediction].concat();
+        let entity = [vec![step], moving(step, angle_size)].concat();
+        let records = [
+            update_record(3, MOVING | 1 << 6, &player),
+            update_record(40, MOVING | 1 << 0, &entity),
+        ];
+        demo.frame(
+            13,
+            6,
+            &update_message(1.0 + f32::from(step) / 77.0, &records),
+        );
+    }
+    let long_fields = 1 << 0 | 1 << 5 | 0x3f << 9 | 0x1f7b << 16 | 1 << 29;
+    let long = [
+        &[9, 1][..],
+        &[1, 2, 3, 4],
+        &[44, 1, 7, 0],
+        &[6, 1, 2, 3, 4, 5],
+        &[6, 200],
+        &[9, 1 << 7 | 1, 2, 3],
+        &[1, 0, 2, 0, 3, 0, 4, 0, 5, 6],
+        &[7, 1 << 7, 8, 0],
+        &[32, 32, 32],
+        &[1, 2, 3, 4, 5],
+        &[250],
+        &[44, 1],
+        &[1, 2],
+    ]
+    .concat();
+    let short_fields = 1 << 0 | 1 << 10 | 1 << 11 | 1 << 19 | 1 << 20 | 1 << 22 | 1 << 27 | 1 << 29;
+    let short = [
+        &[9][..],
+        &[1, 2],
+        &[44, 7],
+        &[1],
+        &[9, 0, 3],
+        &[7, 0],
+        &[44],
+    ]
+    .concat();
+    let far: u16 = 1 << 14 | (20000 - (1 << 14));
+    let records = [
+        (40 + REMOVE).to_le_bytes().to_vec(),
+        update_record(41, long_fields, &long),
+        update_record(42, short_fields, &short),
+        [&far.to_le_bytes()[..], &[1], &[1 << 0, 9]].concat(),
+    ];
+    demo.frame(13, 6, &update_message(2.0, &records));
+}
+
+/// Section 7.5: command 86 before an announcement and with FTE2 lacking bit 3, a suffix both
+/// times; modes 3, 4 and 5; in mode 5 a record with bone data and a record cut short, suffixes.
+fn updates_demo() -> Vec<u8> {
+    const REPLACEMENT_DELTAS: u32 = 1 << 3;
+    const MVD_FLOAT_COORDS: u32 = 1 << 0;
+    const FTE_FLOAT_COORDS: u32 = 1 << 15;
+    let mut demo = Demo(Vec::new());
+    update_frames(&mut demo, 2, 1);
+    let updates = (b"FTE2", REPLACEMENT_DELTAS);
+    demo.frame(0, 6, &server_data(&[updates], true));
+    update_frames(&mut demo, 2, 1);
+    let mvd_float = [updates, (b"MVD1", MVD_FLOAT_COORDS)];
+    demo.frame(0, 6, &server_data(&mvd_float, true));
+    update_frames(&mut demo, 4, 1);
+    let fte_float = [(b"FTEX", FTE_FLOAT_COORDS), updates];
+    demo.frame(0, 6, &server_data(&fte_float, true));
+    update_frames(&mut demo, 4, 2);
+    let bones = update_record(7, 1 << 18, &[1, 2, 3]);
+    demo.frame(13, 6, &update_message(3.0, &[bones]));
+    let cut = update_message(3.0, &[update_record(7, 1 << 1, &[1, 2, 3, 4])]);
+    demo.frame(13, 6, &cut[..cut.len() - 3]);
+    demo.frame(0, 6, &server_data(&[(b"FTE2", 1 << 1)], true));
+    update_frames(&mut demo, 2, 1);
+    demo.0
+}
+
 /// Payload edge cases of section 5.3: empty payloads, a command byte of 0 or 255, the
 /// commands 24, 27 and 28, then bodies cut short after a command that fits.
 fn payloads_demo() -> Vec<u8> {
@@ -1035,7 +1173,20 @@ fn section_3_vectors_cut_as_specified() -> anyhow::Result<()> {
         })
         .collect::<anyhow::Result<_>>()?;
     assert_eq!(modes, [None, None, Some(1), Some(2), Some(0)]);
-    for demo in [demo, payloads_demo(), layouts_demo(), hidden_demo()] {
+    let updates_file = crate::encode(&updates_demo(), 1)?;
+    let update_modes: Vec<u8> = parts(&updates_file)?
+        .segments
+        .iter()
+        .map(|segment| segment[SEGMENT_FIELDS_SIZE])
+        .collect();
+    assert_eq!(update_modes, [0, 3, 4, 5, 0]);
+    for demo in [
+        demo,
+        payloads_demo(),
+        layouts_demo(),
+        hidden_demo(),
+        updates_demo(),
+    ] {
         let file = crate::encode(&demo, 1)?;
         assert_eq!(crate::decode(&file, 1)?, demo);
     }
@@ -1052,6 +1203,12 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
     let fte = match sample("03fc8ec2603c3862cbc64fd746adf4a662921951fbb189c666f6cc84d85c1673") {
         Some(demo) => demo[..300_000].to_vec(),
         None => crate::decode(&std::fs::read(dir().join("float-fte.normal.mvdz"))?, 1)?,
+    };
+    let prewar = match test_data("mvd")
+        .and_then(|dir| std::fs::read(dir.join("replacement_deltas_prewar[dm3].mvd")).ok())
+    {
+        Some(demo) => demo,
+        None => crate::decode(&std::fs::read(dir().join("updates-prewar.normal.mvdz"))?, 1)?,
     };
     let mvd1 = mvd1_float_demo();
     let mut vectors: Vec<Vector> = Vec::new();
@@ -1085,6 +1242,12 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         encode_any(&fte)?,
         &fte,
         "the first 300000 bytes of stratified demo 03fc8ec2 (FTE float coordinates)",
+    );
+    add(
+        "updates-prewar.normal.mvdz",
+        encode_any(&prewar)?,
+        &prewar,
+        "25 s of prewar on dm3 recorded by mvdsv with replacement deltas (mode 3)",
     );
     let escapes = escapes();
     add(
@@ -1256,6 +1419,11 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
             "modes.normal.mvdz",
             modes_demo(),
             "announcements: type 249 with flags 28 before MVD1 (stored), zeros with a skipped FTEX one, mode 1 frames with i32 extremes, MVD1 then FTEX, FTEX then MVD1, no 28, bare 28 (sections 3.1, 3.2)",
+        ),
+        (
+            "updates.normal.mvdz",
+            updates_demo(),
+            "command 86: a suffix before an announcement, modes 3, 4 and 5 with a clear, a moving player and entity, every field long and short, a removal and index 20000, then bone data and a cut record as suffixes, a suffix again after FTE2 without bit 3 (sections 3.1, 7.5)",
         ),
         (
             "payloads.normal.mvdz",

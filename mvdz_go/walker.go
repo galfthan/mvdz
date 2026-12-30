@@ -9,15 +9,12 @@ import (
 
 // walk runs the walk of FORMAT.md 5 to 7 over raw in both directions:
 // encoding reads the symbols from raw, decoding fills raw from the coder.
-func walk(raw []byte, mode byte, coder *rangeCoder) error {
+func walk(raw []byte, mode mode, coder *rangeCoder) error {
 	state := walkers.Get().(*walker)
 	defer walkers.Put(state)
-	*state = walker{raw: raw, coder: coder, coordSize: 2, angleSize: 1}
-	if mode != 0 {
-		state.coordSize = 4
-	}
-	if mode == 2 {
-		state.angleSize = 2
+	*state = walker{raw: raw, coder: coder, coordSize: mode.coordSize(), angleSize: mode.angleSize()}
+	if mode.hasUpdates {
+		state.updates = new(updates)
 	}
 	var lastType, lastTime byte
 	for state.position < len(raw) {
@@ -53,6 +50,13 @@ type walker struct {
 	lastHeader  byte
 	history     uint16
 	point       [3]uint32
+	updates     *updates
+}
+
+type updates struct {
+	slots    [updateCount]update
+	follower [updateCount + 1]byte
+	time     track
 }
 
 type player struct {
@@ -74,6 +78,22 @@ type user struct {
 	angles [3]track
 }
 
+type update struct {
+	fields [4]byte
+	frame  byte
+	tracks [6]track
+	speeds [3]track
+	bytes  [updateByteWeaponFrame + 1]byte
+}
+
+// The index in update.bytes after the two bytes of each of the three moves.
+const (
+	updateByteFlags = 6 + iota
+	updateByteMoveType
+	updateByteMsec
+	updateByteWeaponFrame
+)
+
 type track struct {
 	last     uint32
 	velocity int32
@@ -85,6 +105,65 @@ var usercmdHeader = []byte{23, 0, 0, 0, 1, 0}
 const maxTempEntityEffect = 13
 
 const usercmdSize = 29
+
+const updateCount = 2048
+
+const (
+	updateHeadNumber    = 1<<14 - 1
+	updateHeadIsLong    = 1 << 14
+	updateHeadIsRemoval = 1 << 15
+)
+
+const (
+	updateFieldFrame       = 1 << 0
+	updateFieldOriginXY    = 1 << 1
+	updateFieldOriginZ     = 1 << 2
+	updateFieldAnglesXZ    = 1 << 3
+	updateFieldAngleY      = 1 << 4
+	updateFieldEffects     = 1 << 5
+	updateFieldPrediction  = 1 << 6
+	updateFieldWideIndices = 1 << 9
+	updateFieldModel       = 1 << 10
+	updateFieldSkin        = 1 << 11
+	updateFieldColorMap    = 1 << 12
+	updateFieldSolid       = 1 << 13
+	updateFieldFlags       = 1 << 14
+	updateFieldAlpha       = 1 << 16
+	updateFieldScale       = 1 << 17
+	updateFieldBones       = 1 << 18
+	updateFieldDrawFlags   = 1 << 19
+	updateFieldTag         = 1 << 20
+	updateFieldLight       = 1 << 21
+	updateFieldTrail       = 1 << 22
+	updateFieldColorMod    = 1 << 24
+	updateFieldGlow        = 1 << 25
+	updateFieldFatness     = 1 << 26
+	updateFieldModel2      = 1 << 27
+	updateFieldGravity     = 1 << 28
+	updateFieldWideEffects = 1 << 29
+
+	updateFieldOneByte = updateFieldColorMap | updateFieldFlags | updateFieldAlpha | updateFieldScale
+	// Bone data and two bits without a layout.
+	updateFieldUnsized = updateFieldBones | 1<<30 | 1<<31
+)
+
+// By axis.
+var (
+	updateFieldOrigins = [3]uint32{updateFieldOriginXY, updateFieldOriginXY, updateFieldOriginZ}
+	updateFieldAngles  = [3]uint32{updateFieldAnglesXZ, updateFieldAngleY, updateFieldAnglesXZ}
+)
+
+const (
+	predictionFlagMoves       = 1<<3 - 1
+	predictionFlagMoveType    = 1 << 3
+	predictionFlagSpeedXY     = 1 << 4
+	predictionFlagSpeedZ      = 1 << 5
+	predictionFlagMsec        = 1 << 6
+	predictionFlagWeaponFrame = 1 << 7
+)
+
+// By axis.
+var predictionFlagSpeeds = [3]byte{predictionFlagSpeedXY, predictionFlagSpeedXY, predictionFlagSpeedZ}
 
 // playerExtraFlags are model, skin, effects, weapon frame: plain bytes after
 // the axes.
@@ -149,7 +228,7 @@ func (walker *walker) payload(kind, target, payloadEnd int) error {
 			if walker.position > payloadEnd {
 				return corrupt("short command")
 			}
-			source = nextCommand(walker.raw[walker.position:payloadEnd], kind, walker.coordSize, walker.angleSize)
+			source = walker.nextCommand(walker.raw[walker.position:payloadEnd], kind)
 		}
 		command, err := walker.coder.symbol(fieldCommand, (kind*8+first)*64+previous, source)
 		if err != nil {
@@ -229,6 +308,8 @@ func (walker *walker) body(command byte, target int) error {
 		return walker.sound()
 	case svcTempEntity:
 		return walker.tempEntity()
+	case svcEntityUpdates:
+		return walker.entityUpdates()
 	}
 	bodyLen, isKnown := fixedBodyLen(command, walker.coordSize)
 	if !isKnown {
@@ -420,6 +501,199 @@ func (walker *walker) tempEntity() error {
 	return nil
 }
 
+// entityUpdates is FORMAT.md 7.5.
+func (walker *walker) entityUpdates() error {
+	updates := walker.updates
+	if updates == nil {
+		return corrupt("command")
+	}
+	if err := walker.axis(&updates.time, fieldUpdateTime, 0, 4, true, updates.time.velocity); err != nil {
+		return err
+	}
+	lastSlot := updateCount
+	lastHigh := byte(0)
+	for {
+		follower := &updates.follower[lastSlot]
+		low, err := walker.delta(fieldGap, int(*follower), byte(lastSlot))
+		if err != nil {
+			return err
+		}
+		*follower = low - byte(lastSlot)
+		context := boolInt(low < byte(lastSlot)) + 2*boolInt(low == 0)
+		high, err := walker.delta(fieldUpdateIndex, context, lastHigh)
+		if err != nil {
+			return err
+		}
+		head := uint16(low) | uint16(high)<<8
+		if head == 0 {
+			return nil
+		}
+		lastHigh = high &^ ((updateHeadIsRemoval | updateHeadIsLong) >> 8)
+		number := int(head & updateHeadNumber)
+		if head&updateHeadIsLong != 0 {
+			extra, err := walker.byte(fieldUpdateExtra, 0)
+			if err != nil {
+				return err
+			}
+			number |= int(extra) << 14
+		}
+		lastSlot = number % updateCount
+		if head&updateHeadIsRemoval != 0 {
+			continue
+		}
+		if err := walker.update(&updates.slots[lastSlot], number); err != nil {
+			return err
+		}
+	}
+}
+
+func (walker *walker) update(update *update, number int) error {
+	var err error
+	fields := uint32(0)
+	for index := range update.fields {
+		isChained := index == 0 || fields&(1<<(8*index-1)) != 0
+		if !isChained {
+			break
+		}
+		if update.fields[index], err = walker.byte(fieldUpdateFields, 256*index+int(update.fields[index])); err != nil {
+			return err
+		}
+		fields |= uint32(update.fields[index]) << (8 * index)
+	}
+	if fields&updateFieldUnsized != 0 {
+		return corrupt("unsupported field")
+	}
+	count := func(field uint32) int { return boolInt(fields&field != 0) }
+	indexSize := 1 + count(updateFieldWideIndices)
+	if fields&updateFieldFrame != 0 {
+		if update.frame, err = walker.delta(fieldFrame, int(update.frame), update.frame); err != nil {
+			return err
+		}
+		if err := walker.plain(indexSize - 1); err != nil {
+			return err
+		}
+	}
+	origin, angle := fieldEntityOrigin, fieldEntityAngle
+	if 1 <= number && number <= 32 {
+		origin, angle = fieldPlayerOrigin, fieldPlayerAngle
+	}
+	for axis := range 3 {
+		track := &update.tracks[axis]
+		isSent := fields&updateFieldOrigins[axis] != 0
+		if err := walker.axis(track, origin, axis, walker.coordSize, isSent, track.velocity); err != nil {
+			return err
+		}
+	}
+	hasPrediction := fields&updateFieldPrediction != 0
+	angleSize := walker.angleSize
+	if hasPrediction {
+		angleSize = 2
+	}
+	for _, axis := range [3]int{0, 2, 1} {
+		isSent := fields&updateFieldAngles[axis] != 0
+		if err := walker.axis(&update.tracks[3+axis], angle, axis, angleSize, isSent, 0); err != nil {
+			return err
+		}
+	}
+	if err := walker.plain(effectsSize(fields)); err != nil {
+		return err
+	}
+	if hasPrediction {
+		if err := walker.prediction(update); err != nil {
+			return err
+		}
+	}
+	fixedLen := (count(updateFieldModel)+count(updateFieldSkin))*indexSize +
+		bits.OnesCount32(fields&updateFieldOneByte) + 2*count(updateFieldSolid)
+	if err := walker.plain(fixedLen); err != nil {
+		return err
+	}
+	if fields&updateFieldDrawFlags != 0 {
+		drawFlags, err := walker.byte(fieldUpdateExtra, 1)
+		if err != nil {
+			return err
+		}
+		if err := walker.plain(boolInt(hasLight(drawFlags))); err != nil {
+			return err
+		}
+	}
+	if fields&updateFieldTag != 0 {
+		if err := walker.plain(1); err != nil {
+			return err
+		}
+		tag, err := walker.byte(fieldUpdateExtra, 2)
+		if err != nil {
+			return err
+		}
+		if err := walker.plain(1 + boolInt(isLong(tag))); err != nil {
+			return err
+		}
+	}
+	if err := walker.plain(10 * count(updateFieldLight)); err != nil {
+		return err
+	}
+	if fields&updateFieldTrail != 0 {
+		if err := walker.plain(1); err != nil {
+			return err
+		}
+		trail, err := walker.byte(fieldUpdateExtra, 3)
+		if err != nil {
+			return err
+		}
+		hasEmitter := isLong(trail)
+		if err := walker.plain(2 * boolInt(hasEmitter)); err != nil {
+			return err
+		}
+	}
+	return walker.plain(tailLen(fields, indexSize))
+}
+
+func (walker *walker) prediction(update *update) error {
+	flags, err := walker.updateByte(update, updateByteFlags)
+	if err != nil {
+		return err
+	}
+	for index := range updateByteFlags {
+		if flags&(1<<(index/2)) != 0 {
+			if _, err := walker.updateByte(update, index); err != nil {
+				return err
+			}
+		}
+	}
+	if flags&predictionFlagMoveType != 0 {
+		if _, err := walker.updateByte(update, updateByteMoveType); err != nil {
+			return err
+		}
+	}
+	for axis := range update.speeds {
+		track := &update.speeds[axis]
+		isSent := flags&predictionFlagSpeeds[axis] != 0
+		if err := walker.axis(track, fieldSpeed, axis, 2, isSent, track.velocity); err != nil {
+			return err
+		}
+	}
+	if flags&predictionFlagMsec != 0 {
+		if _, err := walker.updateByte(update, updateByteMsec); err != nil {
+			return err
+		}
+	}
+	if flags&predictionFlagWeaponFrame == 0 {
+		return nil
+	}
+	weaponFrame, err := walker.updateByte(update, updateByteWeaponFrame)
+	if err != nil {
+		return err
+	}
+	hasLongFrame := isLong(weaponFrame)
+	return walker.plain(boolInt(hasLongFrame))
+}
+
+func (walker *walker) updateByte(update *update, index int) (byte, error) {
+	var err error
+	update.bytes[index], err = walker.byte(fieldUpdateByte, 256*index+int(update.bytes[index]))
+	return update.bytes[index], err
+}
+
 // usercmd is FORMAT.md 7.4.
 func (walker *walker) usercmd() error {
 	header, err := walker.take(len(usercmdHeader))
@@ -571,7 +845,7 @@ func (walker *walker) take(count int) ([]byte, error) {
 // nextCommand is the command the encoder chooses at the start of rest, the
 // unread bytes of the payload, FORMAT.md 5.3: the command if its whole layout
 // fits in rest and passes its tests, else 255.
-func nextCommand(rest []byte, kind, coordSize, angleSize int) byte {
+func (walker *walker) nextCommand(rest []byte, kind int) byte {
 	if len(rest) == 0 {
 		return 0
 	}
@@ -581,7 +855,7 @@ func nextCommand(rest []byte, kind, coordSize, angleSize int) byte {
 		}
 		return 255
 	}
-	commandLen, isWalkable := commandLen(rest, coordSize, angleSize)
+	commandLen, isWalkable := walker.commandLen(rest)
 	if isWalkable && commandLen <= len(rest) {
 		return rest[0]
 	}
@@ -603,7 +877,8 @@ func isUsercmd(rest []byte) bool {
 // commandLen is the length of the command at the start of rest with its
 // body, as the walk reads it; false for an unknown command, a failed test or
 // a packet that runs past rest.
-func commandLen(rest []byte, coordSize, angleSize int) (int, bool) {
+func (walker *walker) commandLen(rest []byte) (int, bool) {
+	coordSize, angleSize := walker.coordSize, walker.angleSize
 	body := rest[1:]
 	bodyLen := 0
 	switch command := rest[0]; command {
@@ -641,6 +916,15 @@ func commandLen(rest []byte, coordSize, angleSize int) (int, bool) {
 			beamLen = 2 + 3*coordSize
 		}
 		bodyLen = 1 + beamLen + 3*coordSize
+	case svcEntityUpdates:
+		if walker.updates == nil {
+			return 0, false
+		}
+		var isWhole bool
+		bodyLen, isWhole = updatesLen(body, coordSize, angleSize)
+		if !isWhole {
+			return 0, false
+		}
 	default:
 		var isKnown bool
 		bodyLen, isKnown = fixedBodyLen(command, coordSize)
@@ -695,6 +979,145 @@ func entitiesLen(body []byte, position, coordSize, angleSize int) (int, bool) {
 			bits.OnesCount16(flags&(1<<12|3))*angleSize + bits.OnesCount16(more&7) +
 			3*boolInt(more&(1<<10) != 0)
 	}
+}
+
+// updatesLen is FORMAT.md 7.5: the bytes of the time and the records through
+// the terminator; false if they run past body.
+func updatesLen(body []byte, coordSize, angleSize int) (int, bool) {
+	const timeSize = 4
+	position := timeSize
+	for {
+		if position+2 > len(body) {
+			return 0, false
+		}
+		head := binary.LittleEndian.Uint16(body[position:])
+		position += 2
+		if head == 0 {
+			return position, true
+		}
+		position += boolInt(head&updateHeadIsLong != 0)
+		if head&updateHeadIsRemoval != 0 {
+			continue
+		}
+		if position > len(body) {
+			return 0, false
+		}
+		recordLen, isWhole := updateLen(body[position:], coordSize, angleSize)
+		if !isWhole {
+			return 0, false
+		}
+		position += recordLen
+	}
+}
+
+// updateLen is false for a field without a layout or a record whose length
+// lies past its end.
+func updateLen(record []byte, coordSize, angleSize int) (int, bool) {
+	position := 0
+	fields := uint32(0)
+	for index := range 4 {
+		isChained := index == 0 || fields&(1<<(8*index-1)) != 0
+		if !isChained {
+			break
+		}
+		if position >= len(record) {
+			return 0, false
+		}
+		fields |= uint32(record[position]) << (8 * index)
+		position++
+	}
+	if fields&updateFieldUnsized != 0 {
+		return 0, false
+	}
+	count := func(field uint32) int { return boolInt(fields&field != 0) }
+	indexSize := 1 + count(updateFieldWideIndices)
+	hasPrediction := fields&updateFieldPrediction != 0
+	if hasPrediction {
+		angleSize = 2
+	}
+	position += count(updateFieldFrame)*indexSize +
+		(2*count(updateFieldOriginXY)+count(updateFieldOriginZ))*coordSize +
+		(2*count(updateFieldAnglesXZ)+count(updateFieldAngleY))*angleSize + effectsSize(fields)
+	if hasPrediction {
+		if position > len(record) {
+			return 0, false
+		}
+		blockLen, isWhole := predictionLen(record[position:])
+		if !isWhole {
+			return 0, false
+		}
+		position += blockLen
+	}
+	position += (count(updateFieldModel)+count(updateFieldSkin))*indexSize +
+		bits.OnesCount32(fields&updateFieldOneByte) + 2*count(updateFieldSolid)
+	if fields&updateFieldDrawFlags != 0 {
+		if position >= len(record) {
+			return 0, false
+		}
+		position += 1 + boolInt(hasLight(record[position]))
+	}
+	if fields&updateFieldTag != 0 {
+		if position+1 >= len(record) {
+			return 0, false
+		}
+		position += 3 + boolInt(isLong(record[position+1]))
+	}
+	position += 10 * count(updateFieldLight)
+	if fields&updateFieldTrail != 0 {
+		if position+1 >= len(record) {
+			return 0, false
+		}
+		position += 2 + 2*boolInt(isLong(record[position+1]))
+	}
+	return position + tailLen(fields, indexSize), true
+}
+
+func predictionLen(block []byte) (int, bool) {
+	if len(block) == 0 {
+		return 0, false
+	}
+	flags := block[0]
+	count := func(flag byte) int { return boolInt(flags&flag != 0) }
+	blockLen := 1 + 2*bits.OnesCount8(flags&predictionFlagMoves) + count(predictionFlagMoveType) +
+		4*count(predictionFlagSpeedXY) + 2*count(predictionFlagSpeedZ) + count(predictionFlagMsec)
+	if flags&predictionFlagWeaponFrame == 0 {
+		return blockLen, true
+	}
+	if blockLen >= len(block) {
+		return 0, false
+	}
+	return blockLen + 1 + boolInt(isLong(block[blockLen])), true
+}
+
+func effectsSize(fields uint32) int {
+	hasEffects := fields&updateFieldEffects != 0
+	isWide := fields&updateFieldWideEffects != 0
+	switch {
+	case hasEffects && isWide:
+		return 4
+	case isWide:
+		return 2
+	case hasEffects:
+		return 1
+	}
+	return 0
+}
+
+// tailLen is the count of the plain bytes that end a record.
+func tailLen(fields uint32, indexSize int) int {
+	count := func(field uint32) int { return boolInt(fields&field != 0) }
+	return 3*count(updateFieldColorMod) + 5*count(updateFieldGlow) + count(updateFieldFatness) +
+		count(updateFieldModel2)*indexSize + 2*count(updateFieldGravity)
+}
+
+func hasLight(drawFlags byte) bool {
+	return drawFlags&7 >= 6
+}
+
+// isLong is whether the top bit of a byte announces one more byte, or an
+// emitter after a trail.
+func isLong(value byte) bool {
+	return value&(1<<7) != 0
 }
 
 // fixedBodyLen is the body length of a command of FORMAT.md 5.4 with a body of

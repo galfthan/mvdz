@@ -14,14 +14,14 @@ type segmentReader struct {
 	input  io.Reader
 	window []byte // the unread bytes at its start
 	unread int
-	mode   byte
+	mode   mode
 	isEOF  bool
 }
 
 // segment is a part of the demo and how to code it.
 type segment struct {
 	raw        []byte
-	mode       byte
+	mode       mode
 	durationMs uint32
 	isFramed   bool
 }
@@ -51,7 +51,7 @@ func (reader *segmentReader) nextSegment() (segment, error) {
 		if !isFrame {
 			break
 		}
-		if newMode, isAnnounced := mode(window[rawLen : rawLen+frameLen]); isAnnounced {
+		if newMode, isAnnounced := announcedMode(window[rawLen : rawLen+frameLen]); isAnnounced {
 			if rawLen > 0 && reader.mode != newMode {
 				break
 			}
@@ -87,7 +87,7 @@ func (segment segment) encode() ([]byte, error) {
 		if err == nil {
 			rangeBytes, _ := coder.finish()
 			if len(rangeBytes)+1 < len(raw) {
-				coded = append([]byte{segment.mode}, rangeBytes...)
+				coded = append([]byte{segment.mode.byte()}, rangeBytes...)
 			}
 		}
 		coder.release()
@@ -121,8 +121,8 @@ func decodeSegment(fields []byte) ([]byte, error) {
 		if len(coded) == 0 {
 			return nil, corrupt("mode")
 		}
-		mode := coded[0]
-		if mode > 2 {
+		mode, isMode := modeFromByte(coded[0])
+		if !isMode {
 			return nil, corrupt("segment mode")
 		}
 		coder, err := newRangeDecoder(coded[1:])

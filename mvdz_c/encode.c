@@ -9,7 +9,7 @@ typedef struct segment_reader {
     void *context;
     uint8_t *unread;
     size_t unread_len;
-    uint8_t mode;
+    mode mode;
     bool is_eof;
 } segment_reader;
 
@@ -18,7 +18,7 @@ typedef struct segment {
     const uint8_t *raw;
     size_t raw_len;
     uint32_t duration_ms;
-    uint8_t mode;
+    mode mode;
     bool is_framed;
 } segment;
 
@@ -43,7 +43,7 @@ static mvdz_error encode_walk(encoder *buffers, segment next, size_t *range_len)
 static bool has_frames(const uint8_t *source, size_t source_len);
 
 mvdz_error mvdz_encode(mvdz_read read, void *read_context, mvdz_write write, void *write_context) {
-    segment_reader reader = {read, read_context, NULL, 0, 0, false};
+    segment_reader reader = {read, read_context, NULL, 0, {WIDTHS_SHORT, false}, false};
     reader.unread = allocate(MAX_RAW_LEN);
     encoder buffers;
     new_crc32_tables(&buffers.crc32);
@@ -123,15 +123,15 @@ static mvdz_error segment_reader_fill(segment_reader *reader) {
 static segment next_segment(segment_reader *reader) {
     const uint8_t *window = reader->unread;
     size_t window_len = reader->unread_len;
-    segment next = {window, 0, 0, 0, false};
+    segment next = {window, 0, 0, reader->mode, false};
     size_t frame;
     while (frame_len(window + next.raw_len, window_len - next.raw_len, &frame)) {
-        uint8_t mode;
-        if (frame_mode(window + next.raw_len, frame, &mode)) {
-            if (next.raw_len > 0 && reader->mode != mode) {
+        mode announced;
+        if (announced_mode(window + next.raw_len, frame, &announced)) {
+            if (next.raw_len > 0 && mode_byte(reader->mode) != mode_byte(announced)) {
                 break;
             }
-            reader->mode = mode;
+            reader->mode = announced;
         }
         next.duration_ms += window[next.raw_len];
         next.raw_len += frame;
@@ -180,7 +180,7 @@ static mvdz_error encode_segment(encoder *buffers, segment next) {
     put_le_uint32(fields + 4, next.duration_ms);
     put_le_uint32(fields + 8, crc32_update(&buffers->crc32, 0, next.raw, len));
     if (is_coded) {
-        coded[0] = next.mode;
+        coded[0] = mode_byte(next.mode);
     } else {
         memcpy(coded, next.raw, len);
     }

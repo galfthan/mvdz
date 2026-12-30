@@ -59,7 +59,8 @@ with no segments decodes to the empty string.
 * `len == raw_len` means stored. Copy all `len` bytes.
 * `len < raw_len` means `coded := mode u8 | range[len-1]`. Modes 0, 1
   and 2 set `coord_size` to 2, 4 and 4 and `angle_size`, for entity
-  angles only, to 1, 1 and 2. Any other mode is an error. Read one range
+  angles only, to 1, 1 and 2. Modes 3, 4 and 5 are modes 0, 1 and 2
+  with command 86 (7.5). Any other mode is an error. Read one range
   stream (section 4), walk until exactly `raw_len` demo bytes have been
   written (sections 5 to 7), then check the range end.
 * Check each segment's CRC-32 over its raw bytes before releasing them.
@@ -98,12 +99,14 @@ follows, and read the next tag.
 
 * The four bytes `FTEX` and flag bit 15 set give candidate 2.
 * The four bytes `MVD1` and flag bit 0 set raise it to at least 1.
+* The four bytes `FTE2` and flag bit 3 set mark entity updates: the
+  announced mode is then the candidate plus 3, however often it occurs.
 * All other pairs leave the candidate alone. Running past the frame end
   before a tag of 28 means no announcement.
 
-So a bare 28 announces 0, and the highest matching mode wins. Only the
-encoder's current mode persists between segments, also across a segment
-stored because coding did not shrink it.
+So a bare 28 announces 0, and the highest matching candidate wins. Only
+the encoder's current mode persists between segments, also across a
+segment stored because coding did not shrink it.
 
 ### 3.2 Segments
 
@@ -145,10 +148,11 @@ The encoder walks as the decoder does, with these differences.
 * Commands (5.3) look only at the unread bytes of this payload and
   consume nothing. With none left emit 0. In a hidden payload emit 1
   if the next 29 bytes form a usercmd record (7.4). In another payload
-  emit the next byte if 5.4 lists it and its entire layout fits,
-  including the zero head ending 47 and 48 and, for 23, an effect of at
-  most 13. Otherwise emit 255 and the rest of the payload, the
-  candidate byte included, even 0 or 255. No end symbol follows.
+  emit the next byte if 5.4 lists it for the mode and its entire layout
+  fits, including the zero head ending 47, 48 and 86, for 23 an effect
+  of at most 13 and, for 86, no field bit 18, 30 or 31. Otherwise emit
+  255 and the rest of the payload, the candidate byte included, even 0
+  or 255. No end symbol follows.
 * `predicted` (6) takes v from the source bytes, through `inverse` for
   UserAngle (7.4), and encodes `signed(w, v - prediction)`. For example
   with w = 16, prediction 65535 and v = 1, the residual is 2.
@@ -218,11 +222,12 @@ fallback row of the field, then `bits(8)`. Only levels reached are
 updated. Fallback and ordinary rows never share counts.
 
 The walk forms contexts below these counts. A reader may refuse others.
-1: Header, EntityFrame, StatIndex, Effect. 3: Length. 4: Mask, Channel.
-8: Sound. 15: TempOrigin. 256: Player, Gap, Bits, StatValue,
-SoundOrigin. 258: More. 512: Type, Flags. 1024: User. 1152:
-PlayerOrigin, PlayerAngle, EntityOrigin, EntityAngle, UserAngle. 2048:
-Frame. 2560: UserByte. 4096: Time, Command. 65536: Plain.
+1: Header, EntityFrame, StatIndex, Effect. 3: Length. 4: Mask, Channel,
+UpdateIndex, UpdateExtra. 8: Sound. 15: TempOrigin. 256: Player, Gap,
+Bits, StatValue, SoundOrigin. 258: More. 384: UpdateTime. 512: Type,
+Flags. 1024: User, UpdateFields. 1152: PlayerOrigin, PlayerAngle,
+EntityOrigin, EntityAngle, UserAngle, Speed. 2048: Frame. 2560:
+UserByte, UpdateByte. 4096: Time, Command. 65536: Plain.
 
 ### 4.3 Signed residuals
 
@@ -244,9 +249,9 @@ residual(field, context):
 ## 5. Walk
 
 At each segment start zero all walk state, including every array
-element, history and time. Only `coord_size` and `angle_size` come from
-`mode`. The decoder writes into a buffer of exactly `raw_len` bytes.
-Writing or reserving past its end is an error.
+element, history and time. Only `coord_size`, `angle_size` and whether
+command 86 exists come from `mode`. The decoder writes into a buffer of
+exactly `raw_len` bytes. Writing or reserving past its end is an error.
 
 ### 5.1 Primitives
 
@@ -335,6 +340,7 @@ Only these command symbols are allowed besides 0 and 255.
 | 42 | player, 7.1 |
 | 47 | packet entities, 7.2 |
 | 48 | `last_header = delta(Header, 0, last_header)` then packet entities, 7.2 |
+| 86 | entity updates, 7.5; allowed in modes 3 to 5 only |
 
 `stats` has 32 targets and 256 indices. `last_header` is shared by
 all commands 48. A command layout is a coding rule. It need not agree
@@ -523,6 +529,88 @@ usercmd():
         user.fields[j] = byte(UserByte, 256*j + user.fields[j])
 ```
 
+### 7.5 Entity updates
+
+`updates[2048]` holds four field bytes, a frame, ten bytes, six tracks
+and three speed tracks per slot. The ten bytes are two per move, the
+prediction flags, move type, msec and weapon frame.
+`update_follower[2049]` is the gap history of 7.2 for slots, including
+the message start, and `update_time` one track. A record with bit 15
+of its head set is a removal and has no body. `Gap` rows are those of
+7.2.
+
+```
+axis(update_time, UpdateTime, 0, 4, true, update_time.velocity)
+last_slot = 2048
+last_high = 0
+loop:
+    low_byte = delta(Gap, update_follower[last_slot], low(8, last_slot))
+    update_follower[last_slot] = low(8, low_byte - last_slot)
+    context = (low_byte < low(8, last_slot)) + 2 * (low_byte == 0)
+    high = delta(UpdateIndex, context, last_high)
+    head = low_byte | (high << 8)
+    if head == 0: return
+    last_high = high & 63
+    number = head & 16383
+    if bit(head, 14): number |= byte(UpdateExtra, 0) << 14
+    last_slot = number & 2047
+    if bit(head, 15): continue
+    u = updates[last_slot]
+    fields = 0
+    for i in 0..4:
+        if i > 0 and not bit(fields, 8*i - 1): break
+        u.fields[i] = byte(UpdateFields, 256*i + u.fields[i])
+        fields |= u.fields[i] << (8*i)
+    if bit(fields, 18) or bit(fields, 30) or bit(fields, 31): error
+    wide = bit(fields, 9)
+    if bit(fields, 0):
+        u.frame = delta(Frame, u.frame, u.frame)
+        plain(wide)
+    is_player = 1 <= number <= 32
+    for i in 0..3:
+        t = u.tracks[i]
+        F = PlayerOrigin if is_player else EntityOrigin
+        axis(t, F, i, coord_size, bit(fields, 1 + (i == 2)), t.velocity)
+    size = 2 if bit(fields, 6) else angle_size
+    for i in [0, 2, 1]:
+        F = PlayerAngle if is_player else EntityAngle
+        axis(u.tracks[3+i], F, i, size, bit(fields, 3 + (i == 1)), 0)
+    plain([0, 1, 2, 4][bit(fields, 5) + 2 * bit(fields, 29)])
+    if bit(fields, 6): prediction(u)
+    plain((1 + wide) * (bit(fields, 10) + bit(fields, 11))
+          + popcount(fields & 0x35000) + 2 * bit(fields, 13))
+    if bit(fields, 19) and (byte(UpdateExtra, 1) & 7) >= 6: plain(1)
+    if bit(fields, 20):
+        plain(1)
+        plain(1 + bit(byte(UpdateExtra, 2), 7))
+    plain(10 * bit(fields, 21))
+    if bit(fields, 22):
+        plain(1)
+        plain(2 * bit(byte(UpdateExtra, 3), 7))
+    plain(3 * bit(fields, 24) + 5 * bit(fields, 25) + bit(fields, 26)
+          + (1 + wide) * bit(fields, 27) + 2 * bit(fields, 28))
+
+update_byte(u, k):
+    u.bytes[k] = byte(UpdateByte, 256*k + u.bytes[k])
+    return u.bytes[k]
+
+prediction(u):
+    flags = update_byte(u, 6)
+    for k in 0..6:
+        if bit(flags, k / 2): update_byte(u, k)
+    if bit(flags, 3): update_byte(u, 7)
+    for i in 0..3:
+        t = u.speeds[i]
+        axis(t, Speed, i, 2, bit(flags, 4 + (i == 2)), t.velocity)
+    if bit(flags, 6): update_byte(u, 8)
+    if bit(flags, 7): plain(bit(update_byte(u, 9), 7))
+```
+
+The zero head word is written too. Field bytes that are not read keep
+their value. Slots are shared by numbers that differ by a multiple of
+2048. Fields 1 and 2 are the origin, 3 and 4 the angles, 6 the
+prediction block; 18, 30 and 31 have no layout.
+
 ## 8. Limits and errors
 
 A decoder refuses any violation of sections 2 and 4 to 7, with the
@@ -532,7 +620,7 @@ verified prefix when it reports failure.
 
 * Use checked output spans. A reader needs at most one coded and one raw
   buffer per active segment besides bounded models and walk state. The
-  models are the 87,720 context rows of 4.2 and 28 fallback rows. The
+  models are the 92,848 context rows of 4.2 and 34 fallback rows. The
   file imposes no segment count allocation.
 * Every completed frame, ordinary command, hidden record or entity
   iteration advances the output. The only other command symbols end

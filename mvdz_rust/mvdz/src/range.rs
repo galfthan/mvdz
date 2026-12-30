@@ -31,6 +31,12 @@ pub(crate) enum Field {
     User,
     UserByte,
     UserAngle,
+    UpdateTime,
+    UpdateIndex,
+    UpdateExtra,
+    UpdateFields,
+    UpdateByte,
+    Speed,
     Plain,
 }
 
@@ -41,20 +47,22 @@ impl Field {
         match self {
             Self::Header | Self::EntityFrame | Self::StatIndex | Self::Effect => 1,
             Self::Length => 3,
-            Self::Mask | Self::Channel => 4,
+            Self::Mask | Self::Channel | Self::UpdateIndex | Self::UpdateExtra => 4,
             Self::Sound => 8,
+            Self::UpdateTime => 16 * 24,
             Self::TempOrigin => 15,
             Self::Player | Self::Gap | Self::Bits | Self::StatValue | Self::SoundOrigin => 256,
             Self::More => 258,
             Self::Type | Self::Flags => 512,
-            Self::User => 1024,
+            Self::User | Self::UpdateFields => 1024,
             Self::PlayerOrigin
             | Self::PlayerAngle
             | Self::EntityOrigin
             | Self::EntityAngle
-            | Self::UserAngle => AXIS,
+            | Self::UserAngle
+            | Self::Speed => AXIS,
             Self::Frame => 2048,
-            Self::UserByte => 2560,
+            Self::UserByte | Self::UpdateByte => 2560,
             Self::Time | Self::Command => 4096,
             Self::Plain => 1 << 16,
         }
