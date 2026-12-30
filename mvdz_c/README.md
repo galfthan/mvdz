@@ -100,14 +100,13 @@ make test SANITIZE=1      # ASan + UBSan
 make fuzz                 # clang, libFuzzer: decode, then encode; corpora from ../vectors
 MVDZ_TEST_DATA=$PWD/../testdata \
 MVDZ_REFERENCE_CLI=$PWD/../mvdz_rust/target/release/mvdz make test-demos
-make mvdz_bench           # for scripts/bench_cli.sh: MVDZ=mvdz_c/mvdz_bench
+make mvdz_bench           # for scripts/bench.sh
 make format-check         # clang-format
 ```
 
 `make test` also encodes each valid vector's demo and compares the file.
 `make test-demos` compares the Rust and C files of each `sample/*.mvd` and decodes
-them. `scripts/bench_cli.sh` compresses only the files missing from WORKDIR: fill it
-with the Rust tool first.
+them.
 
 Without make (MSVC): `cl /W3 tests\test.c /Fe:test.exe`, then `test.exe ..\vectors`.
 

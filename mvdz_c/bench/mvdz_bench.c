@@ -1,4 +1,4 @@
-/* Encodes or decodes a file with the library, file to file, for scripts/bench_cli.sh and
+/* Encodes or decodes a file with the library, file to file, for scripts/bench.sh and
  * make test-demos. Usage: mvdz_bench compress|decompress [-j N] INPUT OUTPUT (-j is ignored:
  * one thread) */
 #include "../mvdz.h"

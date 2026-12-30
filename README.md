@@ -8,18 +8,18 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
 ## Numbers
 
-- Data: 32 demos, 199.5 MB, one process per demo
+- Data: 4on4 game (14.2 MB) from 2026
 - CPU: Intel i5-12400F
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
-| mvdz -j 4 | 0.19  | 1.0x    | 101 MB/s | 193 MB/s | 15 MiB          | 13 MiB          |
-| xz -T4    | 0.41  | 2.1x    | 4 MB/s   | 47 MB/s  | 229 MiB         | 59 MiB          |
-| zstd -T4  | 0.55  | 2.8x    | 256 MB/s | 553 MB/s | 55 MiB          | 6 MiB           |
-| gzip      | 0.55  | 2.9x    | 25 MB/s  | 148 MB/s | 2 MiB           | 2 MiB           |
-| pigz -p 4 | 0.55  | 2.9x    | 108 MB/s | 243 MB/s | 5 MiB           | 2 MiB           |
+| mvdz -j 4 | 0.22  | 1.0x    | 93 MB/s  | 183 MB/s | 14 MiB          | 12 MiB          |
+| xz -T4    | 0.45  | 2.1x    | 3 MB/s   | 39 MB/s  | 115 MiB         | 30 MiB          |
+| zstd -T4  | 0.63  | 2.9x    | 277 MB/s | 641 MB/s | 28 MiB          | 6 MiB           |
+| gzip      | 0.65  | 2.9x    | 24 MB/s  | 147 MB/s | 2 MiB           | 2 MiB           |
+| pigz -p 4 | 0.65  | 2.9x    | 103 MB/s | 225 MB/s | 5 MiB           | 2 MiB           |
 
-Earlier measurements on other hardware: [BENCHMARKS.md](BENCHMARKS.md).
+585 demos, a 1on1 game, a 200 MB demo and one thread: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Design
 
