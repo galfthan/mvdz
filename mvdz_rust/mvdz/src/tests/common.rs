@@ -8,8 +8,11 @@ use std::io::{Cursor, ErrorKind, Read};
 /// Every segment stored: the encoder's fallback.
 pub(crate) fn all_stored(source: &[u8]) -> Vec<u8> {
     let mut segments = Vec::new();
+    // the first segment claims the whole duration: only the sum is checked
+    let mut duration_ms = crate::segment::duration_ms(source).unwrap_or_default() as u32;
     for raw in source.chunks(MAX_RAW_LEN as usize) {
-        let mut segment = segment_header_bytes(raw.len() as u32, 0, crc32fast::hash(raw));
+        let duration_ms = std::mem::take(&mut duration_ms);
+        let mut segment = segment_header_bytes(raw.len() as u32, duration_ms, crc32fast::hash(raw));
         segment.extend_from_slice(raw);
         segments.push(segment);
     }

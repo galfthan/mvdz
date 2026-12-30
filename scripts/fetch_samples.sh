@@ -2,7 +2,7 @@
 # Fetch a benchmark sample: the raw demos of one list in benchmarks/samples/,
 # named <sha256>.mvd, from $MVDZ_SAMPLES_URL/<set>.tar.gz.
 #
-#   scripts/fetch_samples.sh SET DIR     (SET: sample8, sample40 or stratified)
+#   scripts/fetch_samples.sh SET DIR     (SET: a list name, such as sample8)
 #
 # Unpacks into DIR, checks the SHA-256 of every demo against its name and
 # reports the demos of the list that the tarball lacks (DIR/MISSING.txt).

@@ -70,7 +70,7 @@ fn info_refuses_bad_segment_lengths() -> anyhow::Result<()> {
 }
 
 #[test]
-fn verify_checks_the_sha256() -> anyhow::Result<()> {
+fn verify_checks_the_claims() -> anyhow::Result<()> {
     /// Of `duration_ms` in a segment's fields.
     const DURATION_OFFSET: usize = 4;
     let file = crate::encode(&several_segments(&synthetic(&[], false)), 2)?;
@@ -88,10 +88,12 @@ fn verify_checks_the_sha256() -> anyhow::Result<()> {
         crate::verify(&edited.build()[..], 2),
         Err(Error::Corrupt("demo checksum"))
     );
-    // a segment's duration is a claim
     let mut edited = file_parts;
     edited.segments[0][DURATION_OFFSET] ^= 1;
-    assert_eq!(crate::verify(&edited.build()[..], 1), Ok(()));
+    assert_eq!(
+        crate::verify(&edited.build()[..], 1),
+        Err(Error::Corrupt("duration"))
+    );
     Ok(())
 }
 

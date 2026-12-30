@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, feature/simplify]
+    branches: [master]
   pull_request:
 
 permissions:

@@ -34,8 +34,8 @@ typedef struct mvdz_error {
 typedef ptrdiff_t (*mvdz_read)(void *context, uint8_t *buffer, size_t len);
 
 /* Receives the output in order, a segment at a time: the file when encoding, the demo when
- * decoding (at most 256 KiB a call). segment is valid during the call. Returning false stops:
- * the error is MVDZ_STOPPED. */
+ * decoding (at most 256 KiB a call, 16 bytes more when encoding). segment is valid during the
+ * call. Returning false stops: the error is MVDZ_STOPPED. */
 typedef bool (*mvdz_write)(void *context, const uint8_t *segment, size_t segment_len);
 
 /* Decodes an MVDZ file from read to the demo it holds, passed to write. Neither the

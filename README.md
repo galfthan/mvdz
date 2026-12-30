@@ -2,85 +2,73 @@
 
 > Lossless compression of QuakeWorld MVD demos
 
-- **Small**: a fifth of the raw demo, a third of its gzip.
-- **Lossless**: exact original bytes, checked by a CRC-32 per segment.
-- **Streaming**: decodes in order as it arrives, segments in parallel.
-- **Self-describing**: size and duration from the segment headers, CRC-32 and SHA-256 in a 40-byte trailer.
-- **Low memory**: never holds the whole demo.
-- **Specified**: [FORMAT.md](FORMAT.md), with test vectors in `vectors/`.
-- **Implementations**: [Rust](mvdz_rust/README.md), [Go](mvdz_go/README.md), [C](mvdz_c/README.md).
+An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
-**Status: a release candidate for comments; the format is not frozen.**
+**Release candidate: the format may change before 1.0. Keep the original `.mvd` files.**
 
-## How it works
+## Numbers
 
-1. Cut the demo into segments of whole frames, at most 256 KiB.
-2. Walk each segment command by command, in demo order.
-3. Replace positions and angles by their difference from a prediction.
-4. Code every byte with one adaptive range coder: under its context, else
-   its field, else as eight bits. The models start empty in each segment.
-5. Store what does not parse, or does not shrink, as it is.
+- Data: 4on4 game (14.2 MB) from 2026
+- CPU: Intel i5-12400F
 
-## Ratios and speeds
+| format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
+| --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
+| mvdz -T4  | 0.22  | 1.0x    | 93 MB/s  | 183 MB/s | 14 MiB          | 12 MiB          |
+| xz -T4    | 0.45  | 2.1x    | 3 MB/s   | 39 MB/s  | 115 MiB         | 30 MiB          |
+| zstd -T4  | 0.63  | 2.9x    | 277 MB/s | 641 MB/s | 28 MiB          | 6 MiB           |
+| gzip      | 0.65  | 2.9x    | 24 MB/s  | 147 MB/s | 2 MiB           | 2 MiB           |
+| pigz -p 4 | 0.65  | 2.9x    | 103 MB/s | 225 MB/s | 5 MiB           | 2 MiB           |
 
-44 sample demos (170.7 MB), one process per demo, the Rust tool; details in
-[BENCHMARKS.md](BENCHMARKS.md).
+585 demos, a 1on1 game, a 200 MB demo and one thread: [BENCHMARKS.md](BENCHMARKS.md).
 
-| format       | size / raw | decode   |
-| ------------ | ---------- | -------- |
-| mvdz, `-j 1` | 0.21       | 23 MB/s  |
-| mvdz, `-j 4` | 0.21       | 41 MB/s  |
-| gzip -9      | 0.59       | 81 MB/s  |
-| xz -9        | 0.44       | 29 MB/s  |
-| zstd -19     | 0.52       | 105 MB/s |
+## Design
 
-## Implementations
+- **Parsed, not guessed**: the demo is walked command by command; positions and
+  angles are coded as the difference from a prediction.
+- **One coder**: an adaptive range coder, its models empty at each segment start.
+- **Segments**: whole frames, at most 256 KiB, each decodable alone. Decoding
+  streams, runs in parallel and never holds the demo.
+- **Any input**: bytes that do not parse, or do not shrink, are stored as is.
+- **Checked**: CRC-32 per segment and per demo, SHA-256 of the demo in the trailer.
+- **Deterministic**: one demo, one file. The three encoders write the same bytes.
+- **Closed**: no extension points. A reader refuses any version but its own.
 
-|                             | encode | decode |
-| --------------------------- | ------ | ------ |
-| [Rust](mvdz_rust/README.md) | yes    | yes    |
-| [Go](mvdz_go/README.md)     | yes    | yes    |
-| [C](mvdz_c/README.md)       | yes    | yes    |
+### Limits
 
-## FAQ
+- One demo per file.
+- Decoding does not check the stored duration or SHA-256.
+- `mvdz -t` checks both.
 
-**Q1. Why not just compress the `.mvd` with zstd or xz?**
+## Contents
 
-On the 44 sample demos, `zstd -19` gives 0.52 of raw and `xz -9` 0.44,
-against 0.21 for mvdz: mvdz files are about 2.5 times smaller than zstd -19
-and 2.1 times smaller than xz -9 ([BENCHMARKS.md](BENCHMARKS.md)).
-A general-purpose compressor sees bytes; mvdz parses the demo, codes each
-field under its own model and codes positions and angles as residuals against
-predictions. The container also gives decoding in order as the file arrives,
-segments that decode on their own, and the demo's size, duration and
-identity hash without decoding.
+|                                                        |                              |                            |
+| ------------------------------------------------------ | ---------------------------- | -------------------------- |
+| [FORMAT.md](FORMAT.md)                                 | the specification            | test vectors in `vectors/` |
+| [mvdz_rust/mvdz_cli](mvdz_rust/README.md#command-line) | the `mvdz` command-line tool |                            |
+| [mvdz_rust/mvdz](mvdz_rust/README.md)                  | Rust encoder and decoder     | safe code only             |
+| [mvdz_go](mvdz_go/README.md)                           | Go encoder and decoder       | standard library only      |
+| [mvdz_c](mvdz_c/README.md)                             | C99 encoder and decoder      | no dependencies            |
 
-**Q2. What is the licence?**
+## Usage
 
-MIT ([LICENSE](LICENSE)), and every dependency is permissive (MIT,
-Apache-2.0 or BSD). MIT code can be linked into GPL programs such as the
-GPL-2 QuakeWorld engines and servers.
+```sh
+cargo install --path mvdz_rust/mvdz_cli
 
-**Q3. Is the format stable?**
+mvdz game.mvd        # writes game.mvdz
+mvdz -d game.mvdz    # writes game.mvd
+mvdz -l game.mvdz    # sizes, ratio and duration
+mvdz -t game.mvdz    # every check, including duration and SHA-256
+```
 
-Not yet. This is a release candidate: the format may change before 1.0, and
-files written by a release candidate are not guaranteed to be readable by
-1.0, so keep the original `.mvd` files. The format has no extension points,
-so the goal is that 1.0 does not change: a reader refuses any version but
-its own.
-
-**Q4. Where do I give feedback?**
-
-Open an issue on GitHub (<https://github.com/galfthan/mvdz/issues>), for the
-release and the format alike.
+Static Linux binaries: [releases](https://github.com/galfthan/mvdz/releases).
 
 ## Contributing
 
-Issues and pull requests are welcome on GitHub. Please run the checks of the
-implementation you change (its README; CI runs them). Changes to the file format go through FORMAT.md first. See [CHANGELOG.md](CHANGELOG.md) for releases.
-Pull requests from automated agents without a human author who reviews
-and answers for them are closed.
+[Issues and pull requests](https://github.com/galfthan/mvdz/issues) are welcome.
+Format changes go through FORMAT.md first. Pull requests from automated agents
+need a human author who reviews and answers for them.
 
-## Licence
+## License
 
-MIT, see [LICENSE](LICENSE).
+MIT ([LICENSE](LICENSE)). Every dependency is MIT, Apache-2.0 or BSD. Links into
+GPL-2 QuakeWorld engines and servers.

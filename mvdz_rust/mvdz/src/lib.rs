@@ -1,6 +1,6 @@
 //! mvdz: lossless compression of `QuakeWorld` MVD demos (`FORMAT.md`).
 //!
-//! ```no_run
+//! ```rust,no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use std::io::Read;
 //! let mut file = Vec::new();

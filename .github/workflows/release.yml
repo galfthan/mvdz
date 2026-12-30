@@ -33,12 +33,12 @@ jobs:
       - name: Smoke test
         run: |
           for bin in target/$TARGET/release/mvdz target-v3/$TARGET/release/mvdz; do
-            "$bin" decompress -f ../vectors/duel.normal.mvdz demo.mvd
-            "$bin" compress -f demo.mvd
-            "$bin" decompress -f demo.mvdz back.mvd
+            "$bin" -df -o demo.mvd ../vectors/duel.normal.mvdz
+            "$bin" -f demo.mvd
+            "$bin" -df -o back.mvd demo.mvdz
             cmp demo.mvd back.mvd
             sha256sum demo.mvd | grep -q "$(grep '^duel.normal.mvdz' ../vectors/MANIFEST.tsv | cut -f2)"
-            "$bin" info demo.mvdz > /dev/null
+            "$bin" -l demo.mvdz > /dev/null
             echo "$bin: ok"
           done
 
@@ -60,12 +60,7 @@ jobs:
 
       - name: Release notes
         run: |
-          # the newest CHANGELOG entry, and which download to take
-          # (relative links made absolute: the notes are not shown in the tree)
-          awk '/^## /{n++} n==1' ../CHANGELOG.md \
-            | sed "s#](\([A-Za-z][^):]*\))#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1)#g" > notes.md
-          cat >> notes.md <<'NOTES'
-
+          cat > notes.md <<'NOTES'
           ### Which download?
 
           | file | for |
@@ -82,4 +77,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --title "mvdz ${GITHUB_REF_NAME#v}" --notes-file notes.md $pre
+          gh release create "$GITHUB_REF_NAME" dist/* --title "mvdz ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes $pre

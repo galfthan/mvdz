@@ -84,6 +84,18 @@ func TestEncodeInputError(test *testing.T) {
 	}
 }
 
+// A reader that ends early, as a truncated gzip stream does, is not the end of the demo.
+func TestEncodeTruncatedInput(test *testing.T) {
+	input := io.MultiReader(bytes.NewReader(make([]byte, 1000)), &failingReader{io.ErrUnexpectedEOF})
+	var file bytes.Buffer
+	if err := (Encoder{}).Encode(&file, input); !errors.Is(err, io.ErrUnexpectedEOF) {
+		test.Errorf("got %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if _, err := decode(file.Bytes()); err == nil {
+		test.Error("the partial file decodes")
+	}
+}
+
 type failingReader struct {
 	err error
 }
@@ -194,7 +206,7 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if err := os.WriteFile(filePath, file, 0o644); err != nil {
 				test.Fatal(err)
 			}
-			run("decompress", "-f", filePath, decodedPath)
+			run("-df", "-o", decodedPath, filePath)
 			decoded, err := os.ReadFile(decodedPath)
 			if err != nil || !bytes.Equal(decoded, demo) {
 				test.Errorf("the reference does not decode this encoder's file to the demo: %v", err)
@@ -203,7 +215,7 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if err := os.WriteFile(demoPath, demo, 0o644); err != nil {
 				test.Fatal(err)
 			}
-			run("compress", "-f", demoPath, filePath)
+			run("-f", "-o", filePath, demoPath)
 			referenceFile, err := os.ReadFile(filePath)
 			if err != nil {
 				test.Fatal(err)

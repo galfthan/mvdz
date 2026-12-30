@@ -36,7 +36,7 @@ test-demos: mvdz_bench
 	@test -x "$(MVDZ_REFERENCE_CLI)" || { echo "MVDZ_REFERENCE_CLI is not an executable"; exit 1; }
 	@mkdir -p build
 	@set -e; for demo in "$(MVDZ_TEST_DATA)"/sample/*.mvd; do \
-		"$(MVDZ_REFERENCE_CLI)" compress -f "$$demo" build/demo.mvdz; \
+		"$(MVDZ_REFERENCE_CLI)" -f -o build/demo.mvdz "$$demo"; \
 		./mvdz_bench compress "$$demo" build/c.mvdz; \
 		cmp build/demo.mvdz build/c.mvdz; \
 		./mvdz_bench decompress build/demo.mvdz build/demo.mvd; \
