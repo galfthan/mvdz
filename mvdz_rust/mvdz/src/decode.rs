@@ -3,7 +3,7 @@
 use crate::error::{Error, Result, corrupt};
 use crate::format::{
     HEADER_SIZE, LEN_FIELD_SIZE, MAX_RAW_LEN, SEGMENT_FIELDS_SIZE, TRAILER_SIZE, check_end,
-    check_header, parse_trailer, read_up_to,
+    check_header, parse_segment_header, parse_trailer, read_up_to,
 };
 use crate::parallel::{parallel_map, thread_count};
 use crate::segment;
@@ -11,12 +11,12 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
-/// Decodes without output and checks the trailer's SHA-256 against the demo too
-/// (FORMAT.md 8). `max_threads` 0 is all logical cores.
+/// Decodes without output and checks the claims against the demo too: the trailer's
+/// SHA-256 and the duration (FORMAT.md 2). `max_threads` 0 is all logical cores.
 ///
 /// # Errors
 ///
-/// As [`Decoder`], and [`Error::Corrupt`] when the SHA-256 is wrong.
+/// As [`Decoder`], and [`Error::Corrupt`] when the SHA-256 or the duration is wrong.
 pub fn verify(input: impl Read, max_threads: u8) -> Result<()> {
     Decoder::new(input)?.max_threads(max_threads).verify()
 }
@@ -53,6 +53,8 @@ pub struct Decoder<R: Read> {
     demo_crc32: crc32fast::Hasher,
     /// Only to verify.
     demo_sha256: Option<Sha256>,
+    /// The sum of the segments' claims.
+    duration_ms: u64,
 }
 
 impl<R: Read> Decoder<R> {
@@ -77,6 +79,7 @@ impl<R: Read> Decoder<R> {
             threads: thread_count(0),
             demo_crc32: crc32fast::Hasher::new(),
             demo_sha256: None,
+            duration_ms: 0,
         })
     }
 
@@ -90,7 +93,11 @@ impl<R: Read> Decoder<R> {
 
     fn verify(mut self) -> Result<()> {
         self.demo_sha256 = Some(Sha256::new());
-        while self.next_segment()?.is_some() {}
+        let duration_ms = segment::duration_ms(&mut self)?;
+
+        if duration_ms != self.duration_ms {
+            return corrupt("duration");
+        }
         Ok(())
     }
 
@@ -177,6 +184,10 @@ impl<R: Read> Decoder<R> {
         }
         self.fill(LEN_FIELD_SIZE + SEGMENT_FIELDS_SIZE + len as usize)?;
         self.partial_block.drain(..LEN_FIELD_SIZE);
+
+        let fields = &self.partial_block[..SEGMENT_FIELDS_SIZE];
+        let duration_ms = parse_segment_header(len as usize, fields)?.duration_ms();
+        self.duration_ms += u64::from(duration_ms);
         Ok(Some(std::mem::take(&mut self.partial_block)))
     }
 

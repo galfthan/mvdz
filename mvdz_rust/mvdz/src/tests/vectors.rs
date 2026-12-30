@@ -45,6 +45,12 @@ fn vectors_decode() -> anyhow::Result<()> {
                 "{file}: decoded SHA-256"
             );
             assert_eq!(decoded.len().to_string(), row[2], "{file}: decoded size");
+            let has_true_claims = file != "claims.mvdz";
+            assert_eq!(
+                crate::verify(&bytes[..], 1).is_ok(),
+                has_true_claims,
+                "{file}: verify"
+            );
         }
     }
     Ok(())
@@ -1283,7 +1289,7 @@ fn all_vectors() -> anyhow::Result<Option<Vec<Vector>>> {
         "claims.mvdz",
         claims.build(),
         &commands,
-        "commands with a wrong segment duration and SHA-256: not checked (section 8)",
+        "commands with a wrong segment duration and SHA-256: decoded, refused by a verifier (section 8)",
     );
     hostile(&mut vectors)?;
     Ok(Some(vectors))

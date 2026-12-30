@@ -132,7 +132,7 @@ impl SegmentHeader {
         self.raw_len
     }
 
-    /// A claim of the encoder: not checked.
+    /// A claim of the encoder.
     pub(crate) fn duration_ms(self) -> u32 {
         self.duration_ms
     }

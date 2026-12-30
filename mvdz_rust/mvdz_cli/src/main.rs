@@ -14,7 +14,7 @@ Compresses each file to file.mvdz (game.mvd to game.mvdz) and keeps the input.
 With no file, or with -, reads standard input and writes standard output.
 
   -d, --decompress   game.mvdz to game.mvd
-  -t, --test         decode without output and check everything, the SHA-256 too
+  -t, --test         decode without output, check the duration and SHA-256 too
   -l, --list         sizes, ratio and duration, without decoding
       --json         with -l: size, duration, CRC-32 and SHA-256, one object a line
   -c, --stdout       write to standard output

@@ -37,7 +37,7 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
 - One demo per file.
 - Decoding does not check the stored duration or SHA-256.
-- `mvdz -t` checks the SHA-256; nothing checks the duration.
+- `mvdz -t` checks both.
 
 ## Contents
 
@@ -57,7 +57,7 @@ cargo install --path mvdz_rust/mvdz_cli
 mvdz game.mvd        # writes game.mvdz
 mvdz -d game.mvdz    # writes game.mvd
 mvdz -l game.mvdz    # sizes, ratio and duration
-mvdz -t game.mvdz    # every check, including the SHA-256
+mvdz -t game.mvdz    # every check, including duration and SHA-256
 ```
 
 Static Linux binaries: [releases](https://github.com/galfthan/mvdz/releases).

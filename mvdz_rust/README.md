@@ -39,14 +39,14 @@ impl<R: Read> Decoder<R> {
     pub fn max_threads(self, max_threads: u8) -> Self     // 0, the default: one per core
 }
 
-// decodes without output; also checks the trailer's SHA-256
+// decodes without output; also checks the duration and the trailer's SHA-256
 pub fn verify(input: impl Read, max_threads: u8) -> Result<()>
 
 // the segment headers and the trailer, without decoding
 impl Info {
     pub fn read(input: impl Read + Seek) -> Result<Self>
     pub fn size(&self) -> u64                             // the sum over the segments
-    pub fn duration(&self) -> Duration                    // the sum over the segments: claims
+    pub fn duration(&self) -> Duration                    // a claim: checked by verify only
     pub fn crc32(&self) -> u32                            // checked by decoding
     pub fn sha256(&self) -> &[u8; 32]                     // a claim: checked by verify only
 }
@@ -74,7 +74,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 mvdz [options] [file...]    game.mvd to game.mvdz; no file or - is stdin to stdout
 
 -d, --decompress    game.mvdz to game.mvd
--t, --test          decode without output and check everything, the SHA-256 too
+-t, --test          decode without output, check the duration and SHA-256 too
 -l, --list          sizes, ratio and duration, without decoding
     --json          with -l: size, duration, CRC-32 and SHA-256, one object a line
 -c, --stdout        write to standard output
@@ -88,8 +88,8 @@ mvdz [options] [file...]    game.mvd to game.mvdz; no file or - is stdin to stdo
 ```
 
 Flags as in gzip and zstd: short ones combine (`-dc`, `-T4`). Exits 1 if any file
-fails. `-d` does not check the SHA-256: it is a claim (FORMAT.md 8). Build with
-`cargo build --release` or `cargo install --path mvdz_cli`.
+fails. `-d` does not check the duration or the SHA-256: they are claims (FORMAT.md 2);
+`-t` does. Build with `cargo build --release` or `cargo install --path mvdz_cli`.
 
 ## Tests
 

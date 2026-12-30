@@ -99,6 +99,16 @@ impl Segment {
     }
 }
 
+/// The sum of the durations an encoder writes for `demo` (FORMAT.md 3.2).
+pub(crate) fn duration_ms(demo: impl Read) -> io::Result<u64> {
+    let mut segments = SegmentReader::new(demo);
+    let mut duration_ms = 0;
+    while let Some(segment) = segments.next_segment()? {
+        duration_ms += u64::from(segment.duration_ms);
+    }
+    Ok(duration_ms)
+}
+
 pub(crate) fn decode(body: &[u8]) -> Result<Vec<u8>> {
     let (fields, coded) = body
         .split_at_checked(SEGMENT_FIELDS_SIZE)

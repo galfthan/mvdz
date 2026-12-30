@@ -72,7 +72,9 @@ digest bytes of SHA-256 of the entire demo in the trailer. Both are
 claims and need not be checked. To verify the digest, compare it with
 SHA-256 of the decoded demo. The demo's size and duration are the sums
 of `raw_len` and `duration_ms` over the segments, read without
-decoding. Reading the last 40 bytes alone cannot verify a file.
+decoding. To verify the duration, compare it with the sum of the
+durations that the cuts of 3.2 give the decoded demo. Reading the last
+40 bytes alone cannot verify a file.
 
 ## 3. Encoder
 
@@ -549,10 +551,10 @@ verified prefix when it reports failure.
   only for differences, products and division where specified. Handle
   -2^31 without signed negation. A time sum within a segment fits i32
   since a frame is at least six bytes.
-* CRC-32s detect damage. They do not authenticate the file. The segment
-  durations are claims that no check covers. The trailer SHA-256 is a
-  claim a reader may verify; an archive must not trust the SHA-256 of a
-  file it has not verified. The decoded bytes can still contain
+* CRC-32s detect damage. They do not authenticate the file. The
+  duration and the trailer SHA-256 are claims a reader may verify
+  (section 2); an archive must not trust those of a file it has not
+  verified. The decoded bytes can still contain
   untrusted game commands and control bytes.
 * Match the manifest size and SHA-256 for each valid vector. Refuse all
   vectors marked as errors, regardless of the diagnostic text. Files
