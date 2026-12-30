@@ -1,6 +1,6 @@
 use crate::error::{Error, Result, corrupt};
 use crate::format::{MAX_RAW_LEN, SEGMENT_FIELDS_SIZE, parse_segment_header, segment_header_bytes};
-use crate::protocol::{frame_len, mode};
+use crate::protocol::{Mode, announced_mode, frame_len};
 use crate::range::Coder;
 use crate::walker::walk;
 use std::io::{self, Read};
@@ -9,7 +9,7 @@ use std::io::{self, Read};
 pub(crate) struct SegmentReader<R> {
     input: R,
     unread: Vec<u8>,
-    mode: u8,
+    mode: Mode,
 }
 
 impl<R: Read> SegmentReader<R> {
@@ -17,7 +17,7 @@ impl<R: Read> SegmentReader<R> {
         Self {
             input,
             unread: Vec::new(),
-            mode: 0,
+            mode: Mode::default(),
         }
     }
 
@@ -33,7 +33,7 @@ impl<R: Read> SegmentReader<R> {
         let mut duration_ms = 0;
         while let Some(frame_len) = frame_len(&self.unread[len..]) {
             let frame = &self.unread[len..len + frame_len];
-            if let Some(new_mode) = mode(frame) {
+            if let Some(new_mode) = announced_mode(frame) {
                 if len > 0 && self.mode != new_mode {
                     break;
                 }
@@ -59,7 +59,7 @@ impl<R: Read> SegmentReader<R> {
 
 pub(crate) struct Segment {
     raw: Vec<u8>,
-    mode: u8,
+    mode: Mode,
     duration_ms: u32,
     is_framed: bool,
 }
@@ -87,7 +87,7 @@ impl Segment {
         let mut body =
             segment_header_bytes(raw.len() as u32, self.duration_ms, crc32fast::hash(raw));
         if self.is_framed && range_bytes.len() + 1 < raw.len() {
-            body.push(self.mode);
+            body.push(self.mode.byte());
             body.extend_from_slice(&range_bytes);
         } else {
             body.extend_from_slice(raw);
@@ -120,9 +120,7 @@ pub(crate) fn decode(body: &[u8]) -> Result<Vec<u8>> {
         raw.copy_from_slice(coded);
     } else {
         let (&mode, bytes) = coded.split_first().ok_or(Error::Corrupt("mode"))?;
-        if mode > 2 {
-            return corrupt("segment mode");
-        }
+        let mode = Mode::from_byte(mode).ok_or(Error::Corrupt("segment mode"))?;
         let mut range = Coder::decoder(bytes)?;
         walk(&mut raw, mode, &mut range)?;
         range.finish()?;

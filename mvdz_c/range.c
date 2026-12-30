@@ -30,6 +30,12 @@ typedef enum field {
     FIELD_USER,
     FIELD_USER_BYTE,
     FIELD_USER_ANGLE,
+    FIELD_UPDATE_TIME,
+    FIELD_UPDATE_INDEX,
+    FIELD_UPDATE_EXTRA,
+    FIELD_UPDATE_FIELDS,
+    FIELD_UPDATE_BYTE,
+    FIELD_SPEED,
     FIELD_PLAIN,
     FIELD_COUNT
 } field;
@@ -250,6 +256,12 @@ static uint32_t context_count(field field_id) {
         [FIELD_USER] = 1024,
         [FIELD_USER_BYTE] = 2560,
         [FIELD_USER_ANGLE] = AXIS_CONTEXT_COUNT,
+        [FIELD_UPDATE_TIME] = 16 * 24,
+        [FIELD_UPDATE_INDEX] = 4,
+        [FIELD_UPDATE_EXTRA] = 4,
+        [FIELD_UPDATE_FIELDS] = 1024,
+        [FIELD_UPDATE_BYTE] = 2560,
+        [FIELD_SPEED] = AXIS_CONTEXT_COUNT,
         [FIELD_PLAIN] = PLAIN_CONTEXT_COUNT,
     };
     return counts[field_id];

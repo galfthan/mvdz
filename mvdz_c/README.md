@@ -113,6 +113,6 @@ Without make (MSVC): `cl /W3 tests\test.c /Fe:test.exe`, then `test.exe ..\vecto
 ## Layout
 
 One `.c` per module, the names of `mvdz_rust/mvdz/src/` and `mvdz_go/`,
-in dependency order: `error fields math format crc32 sha256 range walker segment protocol
+in dependency order: `error fields math format crc32 sha256 range protocol walker segment
 decode encode`. The walk and the range coder run in both directions. `tests/test.c`
 includes `mvdz.c` to reach the statics.

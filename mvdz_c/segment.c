@@ -5,16 +5,16 @@ static mvdz_error decode_segment(uint8_t *raw, uint32_t raw_len, const uint8_t *
         memcpy(raw, coded, raw_len);
         return ok();
     }
-    uint8_t mode = coded[0];
     if (coded_len > raw_len) {
         return corrupt("coded length");
     }
-    if (mode > 2) {
+    mode coded_mode;
+    if (!mode_from_byte(coded[0], &coded_mode)) {
         return corrupt("segment mode");
     }
     mvdz_error error = range_coder_start(coder, coded + 1, coded_len - 1u);
     if (error.kind == MVDZ_OK) {
-        error = walk(state, raw, raw_len, mode, coder);
+        error = walk(state, raw, raw_len, coded_mode, coder);
     }
     if (error.kind == MVDZ_OK) {
         error = range_coder_finish(coder);

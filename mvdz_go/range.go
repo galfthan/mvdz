@@ -36,6 +36,12 @@ const (
 	fieldUser
 	fieldUserByte
 	fieldUserAngle
+	fieldUpdateTime
+	fieldUpdateIndex
+	fieldUpdateExtra
+	fieldUpdateFields
+	fieldUpdateByte
+	fieldSpeed
 	fieldPlain
 )
 
@@ -71,6 +77,12 @@ var contextCount = [fieldPlain + 1]int{
 	fieldUser:         1024,
 	fieldUserByte:     2560,
 	fieldUserAngle:    axisContextCount,
+	fieldUpdateTime:   16 * 24,
+	fieldUpdateIndex:  4,
+	fieldUpdateExtra:  4,
+	fieldUpdateFields: 1024,
+	fieldUpdateByte:   2560,
+	fieldSpeed:        axisContextCount,
 	fieldPlain:        1 << 16,
 }
 
