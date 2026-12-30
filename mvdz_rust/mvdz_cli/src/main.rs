@@ -455,17 +455,11 @@ fn test(args: &Args) -> bool {
 fn list(args: &Args) -> bool {
     let mut stdout = std::io::stdout().lock();
     let mut is_ok = true;
-    let mut lines = Vec::new();
-    if !args.is_json {
-        lines.push(format!(
-            "{:>12} {:>12} {:>6} {:>9}  name",
-            "compressed", "uncompressed", "ratio", "duration"
-        ));
-    }
+    let mut rows = Vec::new();
 
     for path in &args.files {
         match list_line(path, args.is_json) {
-            Ok(line) => lines.push(line),
+            Ok(row) => rows.push(row),
             Err(error) => {
                 eprintln!("mvdz: {path}: {error}");
                 is_ok = false;
@@ -473,7 +467,14 @@ fn list(args: &Args) -> bool {
         }
     }
 
-    for line in lines {
+    let has_heading = !args.is_json && !rows.is_empty();
+    let heading = has_heading.then(|| {
+        format!(
+            "{:>12} {:>12} {:>6} {:>9}  name",
+            "compressed", "uncompressed", "ratio", "duration"
+        )
+    });
+    for line in heading.into_iter().chain(rows) {
         // a reader that left, as `head` does, is no error
         if writeln!(stdout, "{line}").is_err() {
             break;

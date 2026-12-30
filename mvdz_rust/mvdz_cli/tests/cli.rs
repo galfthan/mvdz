@@ -289,6 +289,10 @@ fn list_prints_a_row_per_file() -> anyhow::Result<()> {
             .starts_with(&format!("{{\"size_bytes\":{demo_size},"))
     );
 
+    let outcome = run(&[Path::new("-l"), Path::new("absent.mvdz")])?;
+    assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+    assert!(outcome.stdout.is_empty(), "no heading without a row");
+
     let outcome = run(&[Path::new("-l")])?;
     assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
     Ok(())
