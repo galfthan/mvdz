@@ -71,15 +71,25 @@ pub type Result<T> = std::result::Result<T, Error>;
 ## Command line
 
 ```
-mvdz compress   [-j threads] [-f] [--rm] files... | in out.mvdz | -o out.mvdz in
-mvdz decompress [-j threads] [-f] [--rm] files... | in.mvdz out | -o out in.mvdz
-mvdz info       file.mvdz...                 size, duration, CRC-32 and SHA-256 as JSON
-mvdz verify     [-j threads] file.mvdz...    decompress checks, plus the SHA-256
+mvdz [options] [file...]    game.mvd to game.mvdz; no file or - is stdin to stdout
+
+-d, --decompress    game.mvdz to game.mvd
+-t, --test          decode without output and check everything, the SHA-256 too
+-l, --list          sizes, ratio and duration, without decoding
+    --json          with -l: size, duration, CRC-32 and SHA-256, one object a line
+-c, --stdout        write to standard output
+-o, --output FILE   write to FILE
+-f, --force         overwrite an existing file
+-k, --keep          keep the input (the default)
+    --rm            delete the input once its output is written
+-T, --threads N     0 for one per core (the default)
+-q, -v              errors only (the default), or a line per file
+-h, -V              help, version
 ```
 
-`verify` exits 1 if any file fails. `decompress` does not check the SHA-256: it is a
-claim (FORMAT.md 8). Build with `cargo build --release` or
-`cargo install --path mvdz_cli`.
+Flags as in gzip and zstd: short ones combine (`-dc`, `-T4`). Exits 1 if any file
+fails. `-d` does not check the SHA-256: it is a claim (FORMAT.md 8). Build with
+`cargo build --release` or `cargo install --path mvdz_cli`.
 
 ## Tests
 

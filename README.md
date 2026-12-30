@@ -13,7 +13,7 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
-| mvdz -j 4 | 0.22  | 1.0x    | 93 MB/s  | 183 MB/s | 14 MiB          | 12 MiB          |
+| mvdz -T4  | 0.22  | 1.0x    | 93 MB/s  | 183 MB/s | 14 MiB          | 12 MiB          |
 | xz -T4    | 0.45  | 2.1x    | 3 MB/s   | 39 MB/s  | 115 MiB         | 30 MiB          |
 | zstd -T4  | 0.63  | 2.9x    | 277 MB/s | 641 MB/s | 28 MiB          | 6 MiB           |
 | gzip      | 0.65  | 2.9x    | 24 MB/s  | 147 MB/s | 2 MiB           | 2 MiB           |
@@ -37,7 +37,7 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 
 - One demo per file.
 - Decoding does not check the stored duration or SHA-256.
-- `mvdz verify` checks the SHA-256; nothing checks the duration.
+- `mvdz -t` checks the SHA-256; nothing checks the duration.
 
 ## Contents
 
@@ -54,10 +54,10 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 ```sh
 cargo install --path mvdz_rust/mvdz_cli
 
-mvdz compress game.mvd       # writes game.mvdz
-mvdz decompress game.mvdz    # writes game.mvd
-mvdz info game.mvdz          # size, duration, CRC-32 and SHA-256 as JSON
-mvdz verify game.mvdz        # every check, including the SHA-256
+mvdz game.mvd        # writes game.mvdz
+mvdz -d game.mvdz    # writes game.mvd
+mvdz -l game.mvdz    # sizes, ratio and duration
+mvdz -t game.mvdz    # every check, including the SHA-256
 ```
 
 Static Linux binaries: [releases](https://github.com/galfthan/mvdz/releases).

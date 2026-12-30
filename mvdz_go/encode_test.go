@@ -206,7 +206,7 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if err := os.WriteFile(filePath, file, 0o644); err != nil {
 				test.Fatal(err)
 			}
-			run("decompress", "-f", filePath, decodedPath)
+			run("-df", "-o", decodedPath, filePath)
 			decoded, err := os.ReadFile(decodedPath)
 			if err != nil || !bytes.Equal(decoded, demo) {
 				test.Errorf("the reference does not decode this encoder's file to the demo: %v", err)
@@ -215,7 +215,7 @@ func TestEncodeAgainstReference(test *testing.T) {
 			if err := os.WriteFile(demoPath, demo, 0o644); err != nil {
 				test.Fatal(err)
 			}
-			run("compress", "-f", demoPath, filePath)
+			run("-f", "-o", filePath, demoPath)
 			referenceFile, err := os.ReadFile(filePath)
 			if err != nil {
 				test.Fatal(err)

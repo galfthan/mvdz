@@ -37,7 +37,7 @@ large, so huge compresses as large does.
 
 | format    | ratio | vs mvdz | min   | median | max   | encode   | decode   |
 | --------- | ----- | ------- | ----- | ------ | ----- | -------- | -------- |
-| mvdz -j 4 | 0.254 | 1.00x   | 0.093 | 0.253  | 1.000 | 76 MB/s  | 144 MB/s |
+| mvdz -T4  | 0.254 | 1.00x   | 0.093 | 0.253  | 1.000 | 76 MB/s  | 144 MB/s |
 | xz -T4    | 0.474 | 1.87x   | 0.048 | 0.461  | 0.633 | 4 MB/s   | 37 MB/s  |
 | zstd -T4  | 0.611 | 2.41x   | 0.064 | 0.580  | 0.737 | 154 MB/s | 395 MB/s |
 | gzip      | 0.614 | 2.42x   | 0.070 | 0.575  | 0.742 | 24 MB/s  | 138 MB/s |
@@ -72,8 +72,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
-| mvdz -j 1 | 0.200 | 1.00x   | 31 MB/s  | 60 MB/s  | 5.0 MiB         | 4.7 MiB         |
-| mvdz -j 4 | 0.200 | 1.00x   | 89 MB/s  | 163 MB/s | 12.5 MiB        | 9.7 MiB         |
+| mvdz -T1  | 0.200 | 1.00x   | 31 MB/s  | 60 MB/s  | 5.0 MiB         | 4.7 MiB         |
+| mvdz -T4  | 0.200 | 1.00x   | 89 MB/s  | 163 MB/s | 12.5 MiB        | 9.7 MiB         |
 | xz        | 0.426 | 2.13x   | 5 MB/s   | 40 MB/s  | 35.9 MiB        | 3.6 MiB         |
 | xz -T4    | 0.426 | 2.13x   | 4 MB/s   | 40 MB/s  | 38.5 MiB        | 6.5 MiB         |
 | zstd      | 0.576 | 2.88x   | 144 MB/s | 357 MB/s | 7.4 MiB         | 5.4 MiB         |
@@ -85,8 +85,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
-| mvdz -j 1 | 0.221 | 1.00x   | 28 MB/s  | 59 MB/s  | 5.3 MiB         | 5.3 MiB         |
-| mvdz -j 4 | 0.221 | 1.00x   | 93 MB/s  | 183 MB/s | 14.3 MiB        | 12.1 MiB        |
+| mvdz -T1  | 0.221 | 1.00x   | 28 MB/s  | 59 MB/s  | 5.3 MiB         | 5.3 MiB         |
+| mvdz -T4  | 0.221 | 1.00x   | 93 MB/s  | 183 MB/s | 14.3 MiB        | 12.1 MiB        |
 | xz        | 0.454 | 2.05x   | 3 MB/s   | 40 MB/s  | 95.0 MiB        | 9.8 MiB         |
 | xz -T4    | 0.454 | 2.05x   | 3 MB/s   | 39 MB/s  | 114.6 MiB       | 29.5 MiB        |
 | zstd      | 0.632 | 2.86x   | 174 MB/s | 635 MB/s | 26.5 MiB        | 5.9 MiB         |
@@ -98,8 +98,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
-| mvdz -j 1 | 0.221 | 1.00x   | 29 MB/s  | 61 MB/s  | 5.4 MiB         | 5.7 MiB         |
-| mvdz -j 4 | 0.221 | 1.00x   | 100 MB/s | 198 MB/s | 15.7 MiB        | 15.1 MiB        |
+| mvdz -T1  | 0.221 | 1.00x   | 29 MB/s  | 61 MB/s  | 5.4 MiB         | 5.7 MiB         |
+| mvdz -T4  | 0.221 | 1.00x   | 100 MB/s | 198 MB/s | 15.7 MiB        | 15.1 MiB        |
 | xz        | 0.453 | 2.05x   | 3 MB/s   | 41 MB/s  | 95.0 MiB        | 9.8 MiB         |
 | xz -T4    | 0.454 | 2.05x   | 10 MB/s  | 133 MB/s | 545.9 MiB       | 220.9 MiB       |
 | zstd      | 0.632 | 2.86x   | 197 MB/s | 737 MB/s | 46.6 MiB        | 5.9 MiB         |

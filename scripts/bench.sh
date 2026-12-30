@@ -25,8 +25,8 @@ SMALL_ROUNDS=15
 LARGE_ROUNDS=5
 HUGE_ROUNDS=3
 PEAK=$WORK_DIR/peak
-TOOLS=("mvdz -j 1" "mvdz -j 4" "xz" "xz -T4" "zstd" "zstd -T4" "gzip" "pigz -p 4")
-SET_TOOLS=("mvdz -j 4" "xz -T4" "zstd -T4" "gzip" "pigz -p 4")
+TOOLS=("mvdz -T1" "mvdz -T4" "xz" "xz -T4" "zstd" "zstd -T4" "gzip" "pigz -p 4")
+SET_TOOLS=("mvdz -T4" "xz -T4" "zstd -T4" "gzip" "pigz -p 4")
 
 main() {
   rm -rf "$WORK_DIR"
@@ -45,7 +45,7 @@ main() {
   table "Small" small $SMALL_ROUNDS "${TOOLS[@]}"
   table "Large" large $LARGE_ROUNDS "${TOOLS[@]}"
   table "Huge: large, $copies times" huge $HUGE_ROUNDS "${TOOLS[@]}"
-  table "Implementations" large $LARGE_ROUNDS "mvdz -j 1" "mvdz_c"
+  table "Implementations" large $LARGE_ROUNDS "mvdz -T1" "mvdz_c"
 
   rm -rf "$WORK_DIR"
 }
@@ -162,7 +162,7 @@ row() { # tool demo rounds
 encode() { # tool input output
   local timed=(/usr/bin/time -o "$PEAK" -f %M)
   case $1 in
-    mvdz\ *) "${timed[@]}" "$MVDZ" compress -f ${1#mvdz } "$2" "$3" ;;
+    mvdz\ *) "${timed[@]}" "$MVDZ" -f ${1#mvdz } -o "$3" "$2" ;;
     mvdz_c) "${timed[@]}" "$MVDZ_C" compress "$2" "$3" ;;
     *) "${timed[@]}" $1 -q -c "$2" > "$3" ;;
   esac
@@ -171,7 +171,7 @@ encode() { # tool input output
 decode() { # tool input output
   local timed=(/usr/bin/time -o "$PEAK" -f %M)
   case $1 in
-    mvdz\ *) "${timed[@]}" "$MVDZ" decompress -f ${1#mvdz } "$2" "$3" ;;
+    mvdz\ *) "${timed[@]}" "$MVDZ" -df ${1#mvdz } -o "$3" "$2" ;;
     mvdz_c) "${timed[@]}" "$MVDZ_C" decompress "$2" "$3" ;;
     *) "${timed[@]}" $1 -q -dc "$2" > "$3" ;;
   esac
