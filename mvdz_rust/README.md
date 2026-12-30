@@ -93,7 +93,7 @@ fails. `-d` does not check the duration or the SHA-256: they are claims (FORMAT.
 
 ## Tests
 
-```
+```sh
 cargo fmt
 cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run

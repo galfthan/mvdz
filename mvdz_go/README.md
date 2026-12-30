@@ -86,7 +86,7 @@ var (
 
 ## Tests
 
-```
+```sh
 gofmt -l .
 go vet ./...
 go test ./...

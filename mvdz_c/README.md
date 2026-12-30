@@ -93,7 +93,7 @@ typedef enum mvdz_error_kind {
 
 ## Build and test
 
-```
+```sh
 make mvdz.o               # the library: one compiler call
 make test                 # unit tests + ../vectors, warnings as errors
 make test SANITIZE=1      # ASan + UBSan

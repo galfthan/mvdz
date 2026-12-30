@@ -70,6 +70,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 
 ## Small
 
+1on1, ztndm3, 10 min, 2.0 MB, from 2025.
+
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
 | mvdz -T1  | 0.200 | 1.00x   | 31 MB/s  | 60 MB/s  | 5.0 MiB         | 4.7 MiB         |
@@ -83,6 +85,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 
 ## Large
 
+4on4, e1m2, 20 min, 14.2 MB, from 2026.
+
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
 | mvdz -T1  | 0.221 | 1.00x   | 28 MB/s  | 59 MB/s  | 5.3 MiB         | 5.3 MiB         |
@@ -95,6 +99,8 @@ xz is smaller than mvdz for 12 of the 585 demos:
 | pigz -p 4 | 0.649 | 2.93x   | 103 MB/s | 225 MB/s | 4.8 MiB         | 2.2 MiB         |
 
 ## Huge
+
+Large, 15 times in one file, 212.7 MB.
 
 | format    | ratio | vs mvdz | encode   | decode   | encode peak mem | decode peak mem |
 | --------- | ----- | ------- | -------- | -------- | --------------- | --------------- |
@@ -130,7 +136,7 @@ same file. Go is not measured: it has no command-line tool.
 
 ## Reproducing
 
-```
+```sh
 scripts/fetch_samples.sh sample40 demos/sample40
 scripts/fetch_samples.sh stratified demos/stratified
 cargo build --release --manifest-path mvdz_rust/Cargo.toml
