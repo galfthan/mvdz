@@ -36,17 +36,18 @@ An `.mvdz` decodes to the exact bytes of its `.mvd`, at a fifth of the size.
 ### Limits
 
 - One demo per file.
-- Size, duration and SHA-256 are read without decoding, but duration and SHA-256
-  are claims until verified.
+- Decoding does not check the stored duration or SHA-256.
+- `mvdz verify` checks the SHA-256; nothing checks the duration.
 
 ## Contents
 
-|                                  |                                                          |
-| -------------------------------- | -------------------------------------------------------- |
-| [FORMAT.md](FORMAT.md)           | the specification, 559 lines; test vectors in `vectors/` |
-| [mvdz_rust](mvdz_rust/README.md) | library and command-line tool, safe code only            |
-| [mvdz_go](mvdz_go/README.md)     | package, standard library only                           |
-| [mvdz_c](mvdz_c/README.md)       | C99 encoder and decoder, no dependencies                 |
+|                                                        |                              |                            |
+| ------------------------------------------------------ | ---------------------------- | -------------------------- |
+| [FORMAT.md](FORMAT.md)                                 | the specification            | test vectors in `vectors/` |
+| [mvdz_rust/mvdz_cli](mvdz_rust/README.md#command-line) | the `mvdz` command-line tool |                            |
+| [mvdz_rust/mvdz](mvdz_rust/README.md)                  | Rust encoder and decoder     | safe code only             |
+| [mvdz_go](mvdz_go/README.md)                           | Go encoder and decoder       | standard library only      |
+| [mvdz_c](mvdz_c/README.md)                             | C99 encoder and decoder      | no dependencies            |
 
 ## Usage
 
